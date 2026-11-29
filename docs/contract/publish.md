@@ -1,4 +1,4 @@
-# `POST /v1/labs/{labId}/publish` — contract, version 1
+# `POST /v1/labs/{labId}/publish` — contract, version 1.1
 
 LeeTKOB · CSC13114 PA#2 · frozen 2026-11-08
 
@@ -57,7 +57,8 @@ Content-Type: application/problem+json
 | `payload-too-large`      | 413    | Payload too large         | the body is longer than 1024 bytes                                                                                            | —                                                                    |
 | `validation`             | 400    | Invalid request           | the body breaks a rule in §4.2                                                                                                | `errors`: one `{ "pointer", "detail" }` per problem found            |
 | `lab-still-open`         | 409    | Lab still open            | the lab's submission window has not closed yet                                                                                | `closesAt`: when it closes                                           |
-| `reviews-pending`        | 409    | Reviews pending           | at least one verdict in the lab's review queue has not been reviewed by a TA                                                  | `pendingReviews`: integer ≥ 1                                        |
+| `reviews-pending`        | 409    | Reviews pending           | at least one verdict in the lab's review queue (§3.1) has not been reviewed by a TA, or a submission is still being judged    | `pendingReviews`: integer ≥ 1                                        |
+| `lab-published`          | 409    | Lab already published     | a review-queue change (`PUT /v1/labs/{labId}/reviews/...`) on a lab that is published                                         | —                                                                    |
 | `internal`               | 500    | Internal error            | anything else. `detail` is a fixed, generic sentence                                                                          | —                                                                    |
 
 Clients decide what to do from `type`, never from `title` or `detail`.
@@ -85,6 +86,21 @@ Clients decide what to do from `type`, never from `title` or `detail`.
 | `submissionCount` | number of the lab's submissions whose marks were released, integer ≥ 0      |
 
 There is at most one Publication per lab.
+
+### 3.1 The review queue (brief §3, human gate)
+
+"Pending review" in this contract means a verdict **in the lab's review queue** that no TA of the
+class has reviewed yet. The checker puts these verdicts in the queue:
+
+- every `violation` (hard rule or model);
+- every `unsure`, whatever the reason (schema, evidence, timeout, cost cap, model off);
+- a random 10% of the `pass` verdicts, **rounded up** (`ceil(passes / 10)`), drawn by the
+  server with a random source it owns — never the first ones, never chosen by a client. The
+  draw happens once the lab has closed and every submission is judged, so every pass of the lab
+  has the same chance; it is never undone, and a later pass tops the sample up to 10% again.
+
+The other passes are not in the queue and do not block Publish. A submission that is still
+being judged has verdicts that do not exist yet; they count as pending (one per submission).
 
 ## 4. `POST /v1/labs/{labId}/publish`
 
@@ -129,7 +145,9 @@ The server checks in this order and **stops at the first step that fails**:
 6. The body follows §4.2, else `400 validation` listing every broken field.
 7. **The lab is already published** → `200` replay (§4.5). Steps 8–9 are skipped.
 8. The lab has closed (`now ≥ closesAt`), else `409 lab-still-open`.
-9. No verdict of this lab is pending review, else `409 reviews-pending`.
+9. Every submission of the lab is judged, the pass sample of §3.1 is drawn, and no verdict of
+   this lab is pending review (§3.1), else `409 reviews-pending`, where `pendingReviews` counts
+   the unreviewed queued verdicts plus the submissions still being judged.
 10. The lab is published: `201`.
 
 Because ownership (3) is checked before the body (4–6), a TA of another class learns nothing
@@ -168,8 +186,12 @@ After the `201`, for this lab:
 - the lab's state becomes **published**; it never goes back in version 1 (there is no
   unpublish endpoint — reopening marks is a manual admin operation outside this API);
 - every verdict and deduction is **frozen**: review-queue changes for this lab are refused from
-  now on (that endpoint's own contract names the error);
-- each student of the class can see their mark and the deductions with their evidence lines;
+  now on with `409 lab-published`;
+- each student of the class can see their mark and the deductions with their evidence lines.
+  This is the **only** way a deduction becomes visible to a student: before it,
+  `GET /v1/submissions/{id}` shows a student their test verdict and nothing about constraints.
+  The deduction shown is the one the TA declared for the constraint, never a number from the
+  checker or the model;
 - appeals open: `POST /v1/submissions/{id}/appeals` accepts appeals on this lab's submissions
   only from this moment.
 
@@ -223,6 +245,16 @@ published, reads the Publication here. It changes nothing.
   changing a status, reordering §4.3, tightening a rule — is `/v2`.
 - A change to this file goes in its own commit with the reason in the message, and the
   contract tests are updated to match **the file**, never the other way round.
+
+Changes:
+
+- **v1.1 (PA#4, 2026-11-29).** §3.1 defines the review queue the brief's human gate asks for:
+  violations, unsures and a server-drawn 10% sample of passes. Step 9 now also waits for
+  submissions still being judged, which closes a gap (a verdict could otherwise appear after
+  Publish). §4.6 names the problem for a review change after Publish (`lab-published`) and makes
+  explicit that Publish is the only way a deduction reaches a student. No field or status of an
+  existing response changes; a pass that is not sampled no longer blocks Publish, as the brief
+  specifies.
 
 ## 6. Decisions the brief leaves open
 
