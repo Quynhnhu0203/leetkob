@@ -87,7 +87,7 @@ export async function runChecker(options: CheckerOptions): Promise<PredictionLin
       const verdicts = await reviewSubmission(
         { statement, constraints, code },
         // Each problem stands for one lab, so the per-lab limits apply per problem.
-        { model, labId: problemIndex + 1, solution },
+        { model, labId: problemIndex + 1, solution, timeoutMs },
       );
       if (verdicts.some((v) => v.decidedBy === "model" && v.unsureReason !== "model_off")) calls++;
 

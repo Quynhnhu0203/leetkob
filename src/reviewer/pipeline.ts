@@ -27,6 +27,27 @@ export interface ReviewOptions {
   model: ModelClient | null;
   labId?: number | undefined;
   solution?: string | undefined;
+  /** How long one model call may take before its constraints become unsure. */
+  timeoutMs?: number | undefined;
+}
+
+export const DEFAULT_TIMEOUT_MS = 60_000;
+
+async function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new ModelCallError("timeout", `No answer within ${ms} ms.`)),
+          ms,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function unsure(c: Constraint, reason: UnsureReason, detail: string): ReviewVerdict {
@@ -86,21 +107,26 @@ async function judgeSemantic(
   }
 
   let text: string;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   try {
-    const reply = await options.model.call(
-      {
-        statement: input.statement,
-        constraints: semantic.map((c) => ({ id: c.id, text: c.text })),
-        code: input.code,
-      },
-      { solution: options.solution, labId: options.labId },
+    // Guardrail 3: timeout. The deadline is ours; it does not rely on the client giving up.
+    const reply = await withDeadline(
+      options.model.call(
+        {
+          statement: input.statement,
+          constraints: semantic.map((c) => ({ id: c.id, text: c.text })),
+          code: input.code,
+        },
+        { solution: options.solution, labId: options.labId },
+      ),
+      timeoutMs,
     );
     text = reply.text;
   } catch (err) {
     const isTimeout = err instanceof ModelCallError && err.kind === "timeout";
     return semantic.map((c) =>
       isTimeout
-        ? unsure(c, "timeout", "The model did not answer in time.")
+        ? unsure(c, "timeout", `The model did not answer within ${timeoutMs / 1000} s.`)
         : unsure(c, "error", "The model call failed."),
     );
   }

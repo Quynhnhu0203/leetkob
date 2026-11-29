@@ -35,7 +35,7 @@ const worker = new JudgeWorker({
   reviewerFn: (code, lab, constraints) =>
     reviewSubmission(
       { statement: lab.statement ?? "", constraints, code },
-      { model: modelClient, labId: lab.id },
+      { model: modelClient, labId: lab.id, timeoutMs: llmTimeoutMs },
     ),
 });
 worker.start();
