@@ -27,6 +27,13 @@ describe("Sandbox Configuration and 9 Requirements", () => {
     expect(DEFAULT_SANDBOX_LIMITS.maxOutputBytes).toBe(1024 * 1024);
   });
 
+  it("never pulls the sandbox image from a registry, so only the locally built image runs", () => {
+    const args = buildDockerRunArgs({ command: ["./solution"] });
+    expect(args).toContain("--pull=never");
+    // the option must come before the image name, or docker treats it as the command
+    expect(args.indexOf("--pull=never")).toBeLessThan(args.indexOf("leetkob-sandbox:latest"));
+  });
+
   it("enforces all 9 security constraints in docker arguments", () => {
     const args = buildDockerRunArgs({
       command: ["./solution"],

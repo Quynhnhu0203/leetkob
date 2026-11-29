@@ -102,7 +102,9 @@ export function buildDockerRunArgs(options: BuildDockerArgsOptions): string[] {
   const limits: SandboxLimits = { ...DEFAULT_SANDBOX_LIMITS, ...options.limits };
   const cpuHard = limits.cpuLimitSec + 1;
   // Pass -i so host writes on proc.stdin reach the compiled C++ solution's stdin
-  const args: string[] = ["run", "-i", "--init"];
+  // --pull=never: run only the locally built image. Without it a missing image makes docker
+  // try Docker Hub, which is slow and would run whatever image of that name a stranger pushed.
+  const args: string[] = ["run", "-i", "--init", "--pull=never"];
 
   if (options.autoRemove !== false) {
     args.push("--rm");
