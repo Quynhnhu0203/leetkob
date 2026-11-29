@@ -2,6 +2,7 @@ import type { Constraint, EvidenceLine, UnsureReason } from "../store.js";
 import { checkHardRule } from "./hard-rules.js";
 import { ModelCallError, type ModelClient } from "../model/client.js";
 import { parseModelAnswer } from "./schema.js";
+import { verifyEvidence } from "./evidence.js";
 
 /** One verdict for one constraint of one submission, as the TA's review queue receives it. */
 export interface ReviewVerdict {
@@ -113,16 +114,38 @@ async function judgeSemantic(
     const detail = `The model's answer did not match the schema (${parsed.problem}).`;
     return semantic.map((c) => unsure(c, "invalid_schema", detail));
   }
-  return semantic.map((c) => {
+  return semantic.map((c): ReviewVerdict => {
     const a = parsed.answers.get(c.id)!;
+    if (a.verdict === "unsure") {
+      return unsure(c, "model_unsure", "The model could not decide.");
+    }
+    if (a.verdict === "pass") {
+      return {
+        constraintId: c.id,
+        verdict: "pass",
+        evidence: [],
+        deduction: c.deduction,
+        decidedBy: "model",
+      };
+    }
+    // Guardrail 2: a violation needs evidence, and every line must match the submitted code.
+    if (a.evidence.length === 0) {
+      return unsure(c, "evidence_mismatch", "The model reported a violation without evidence.");
+    }
+    const checked = verifyEvidence(a.evidence, input.code);
+    if (!checked.ok) {
+      return unsure(
+        c,
+        "evidence_mismatch",
+        `The model's evidence does not match the code (${checked.problem}).`,
+      );
+    }
     return {
       constraintId: c.id,
-      verdict: a.verdict,
-      evidence: a.evidence,
+      verdict: "violation",
+      evidence: checked.lines,
       deduction: c.deduction,
       decidedBy: "model",
-      unsureReason: a.verdict === "unsure" ? "model_unsure" : undefined,
-      unsureDetail: a.verdict === "unsure" ? "The model could not decide." : undefined,
     };
   });
 }
