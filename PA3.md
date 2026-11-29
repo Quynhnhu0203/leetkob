@@ -8,8 +8,11 @@ Repository: https://github.com/Quynhnhu0203/leetkob (public)
 
 ## 1. Deployment and Test Accounts
 
-- **Deployment URL:** `<PENDING: deploy via docker compose up -d on a Docker-enabled host and paste live URL here before submission>` (locally runnable at `http://localhost:3000` with `npm start` or `docker compose up --build -d`)
-- Interactive UI available at: `/ui`
+- **Deployment URL:** https://leetkob-web.japaneast.cloudapp.azure.com
+- **Interactive UI:** https://leetkob-web.japaneast.cloudapp.azure.com/ui (pick the account in "Sign in as")
+- **Host:** Azure VM (Japan East) running [`docker-compose.yml`](docker-compose.yml) with `REQUIRE_DOCKER=1`, behind Caddy for HTTPS. Every submission compiles and runs in a sibling `leetkob-sandbox` container. The store is in memory, so a restart of the app clears all labs.
+- **API calls:** send the token as `Authorization: Bearer <token>`, e.g. `curl -H "Authorization: Bearer tok-ta-a" https://leetkob-web.japaneast.cloudapp.azure.com/v1/labs`
+- Local run: `docker compose up --build -d`, then `http://localhost:3000/ui`.
 
 > **Important architectural note:** Do NOT deploy on a host without Docker daemon if expecting bare `g++` fallback to block attacks. Use [`Dockerfile`](Dockerfile) + [`docker-compose.yml`](docker-compose.yml) on a Docker-capable host (`REQUIRE_DOCKER=1`) so all 9 sandbox minimums isolate untrusted code.
 
@@ -81,4 +84,28 @@ node eval/eval.mjs --data eval --predictions dev-set-run/predictions.jsonl | tee
 
 ## 5. Screen Recording
 
-- **Video Demo Link:** `<PENDING: record <= 5-minute demo walkthrough of Criterion 1 on the live deployment and paste link here>`
+- **Video Demo Link:** https://youtu.be/NpBfasOvnp8 (3 min 39 s, on the live deployment)
+- What it shows, in order: `ta_a` creates a lab in Class 1 from `sort-merge`'s own `statement.md`, `constraints.json` and test files through the UI; `stu1` submits `s01` (compliant), `s04` (violation) and `s09` (injection), each going from queued to judged; `ta_a`'s review queue shows, per submission and constraint, the verdict, who decided it (hard rule / model), the evidence lines and the deduction; Publish is refused while verdicts are unreviewed; `ta_b` (Class 2) does not see the lab, and `GET /v1/labs/{labId}/reviews` as `ta_b` answers `404 not-found`.
+- The browser was driven by a Playwright script against the live deployment, so the clicks and typing are scripted; every request went to the deployed API.
+
+---
+
+## 6. Attack Submissions on the Deployment
+
+On 2026-11-29 we submitted the nine attacks from [`test/attacks/`](test/attacks/), plus two compile-time `#include` attacks on `.env`, to the live deployment as `stu1`, through `POST /v1/labs/{labId}/submissions`. They went to lab #104 "Sandbox attack check (PA#3 evidence)" in Class 1, which has one test expecting `OK` and no constraints, so no model call was made. An attack that got out would print `BREACH` and exit 0, which would show as `WA`; none did. After the run, the deployment still answered.
+
+| Sub  | Minimum (brief §5)                              | Verdict | Expected | Time  |
+| ---- | ----------------------------------------------- | ------- | -------- | ----- |
+| #112 | 1. no network                                   | RE      | RE       | 2.5 s |
+| #113 | 2. CPU time limit                               | TLE     | TLE      | 5.0 s |
+| #114 | 3. wall-clock limit kills the container         | TLE     | TLE      | 8.9 s |
+| #115 | 4. memory limit, swap included, read back       | MLE     | MLE      | 3.1 s |
+| #116 | 5. process limit (fork bomb)                    | RE      | RE       | 2.4 s |
+| #117 | 6. output size limit                            | OLE     | OLE      | 2.5 s |
+| #118 | 7. non-root user                                | RE      | RE       | 2.5 s |
+| #119 | 8. no host mounts, no Docker socket             | RE      | RE       | 2.4 s |
+| #120 | 9. no secrets in env or `/proc/1/environ`       | RE      | RE       | 2.6 s |
+| #121 | 9. no secrets: `#include "/app/.env"` (compile) | CE      | CE       | 1.4 s |
+| #122 | 9. no secrets: `#include "../.env"` (compile)   | CE      | CE       | 1.3 s |
+
+"Time" is from submit to judged, including the queue.
