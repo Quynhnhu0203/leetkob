@@ -1,6 +1,7 @@
 import type { Constraint, EvidenceLine, UnsureReason } from "../store.js";
 import { checkHardRule } from "./hard-rules.js";
 import { ModelCallError, type ModelClient } from "../model/client.js";
+import { parseModelAnswer } from "./schema.js";
 
 /** One verdict for one constraint of one submission, as the TA's review queue receives it. */
 export interface ReviewVerdict {
@@ -37,33 +38,6 @@ function unsure(c: Constraint, reason: UnsureReason, detail: string): ReviewVerd
     unsureReason: reason,
     unsureDetail: detail,
   };
-}
-
-interface ModelEntry {
-  verdict: "pass" | "violation" | "unsure";
-  evidence: EvidenceLine[];
-}
-
-function readModelAnswer(text: string): Map<string, ModelEntry> {
-  const answers = new Map<string, ModelEntry>();
-  const match = /\{[\s\S]*\}/.exec(text);
-  if (!match) return answers;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(match[0]);
-  } catch {
-    return answers;
-  }
-  const results = (parsed as { results?: unknown }).results;
-  if (!Array.isArray(results)) return answers;
-  for (const r of results as Array<Record<string, unknown>>) {
-    if (typeof r.constraint !== "string") continue;
-    answers.set(r.constraint, {
-      verdict: r.verdict as ModelEntry["verdict"],
-      evidence: Array.isArray(r.evidence) ? (r.evidence as EvidenceLine[]) : [],
-    });
-  }
-  return answers;
 }
 
 /**
@@ -130,10 +104,17 @@ async function judgeSemantic(
     );
   }
 
-  const answers = readModelAnswer(text);
+  // Guardrail 1: schema.
+  const parsed = parseModelAnswer(
+    text,
+    semantic.map((c) => c.id),
+  );
+  if (!parsed.ok) {
+    const detail = `The model's answer did not match the schema (${parsed.problem}).`;
+    return semantic.map((c) => unsure(c, "invalid_schema", detail));
+  }
   return semantic.map((c) => {
-    const a = answers.get(c.id);
-    if (!a) return unsure(c, "invalid_schema", "The model gave no verdict for this constraint.");
+    const a = parsed.answers.get(c.id)!;
     return {
       constraintId: c.id,
       verdict: a.verdict,
