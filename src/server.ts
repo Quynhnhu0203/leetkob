@@ -4,6 +4,7 @@ import { DEMO_SEED } from "./seed.js";
 import { InMemorySubmissionQueue } from "./queue/queue.js";
 import { JudgeWorker } from "./queue/worker.js";
 import { reviewSubmission } from "./reviewer/pipeline.js";
+import { budgetFromEnv } from "./reviewer/budget.js";
 import { GeminiModelClient } from "./model/client.js";
 
 // Load .env locally when present (Node 22 built-in loader; never read or printed)
@@ -28,6 +29,9 @@ const modelClient =
       })
     : null;
 
+// Cost cap per lab (LLM_COST_CAP_USD_PER_LAB, default $0.20).
+const budget = budgetFromEnv();
+
 // Separate background worker judging submissions from the queue
 const worker = new JudgeWorker({
   queue,
@@ -35,7 +39,7 @@ const worker = new JudgeWorker({
   reviewerFn: (code, lab, constraints) =>
     reviewSubmission(
       { statement: lab.statement ?? "", constraints, code },
-      { model: modelClient, labId: lab.id, timeoutMs: llmTimeoutMs },
+      { model: modelClient, labId: lab.id, timeoutMs: llmTimeoutMs, budget },
     ),
 });
 worker.start();

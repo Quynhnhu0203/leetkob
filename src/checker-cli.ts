@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { GeminiModelClient, type ModelClient } from "./model/client.js";
 import { reviewSubmission } from "./reviewer/pipeline.js";
+import { budgetFromEnv } from "./reviewer/budget.js";
 import type { Constraint } from "./store.js";
 
 export interface PredictionLine {
@@ -59,6 +60,7 @@ export async function runChecker(options: CheckerOptions): Promise<PredictionLin
   const problemsDir = path.join(options.dataDir, "problems");
   const solutionsDir = path.join(options.dataDir, "solutions");
   let calls = 0;
+  const budget = budgetFromEnv();
 
   for (const [problemIndex, prob] of (await readDirSafe(problemsDir)).entries()) {
     const probDir = path.join(problemsDir, prob);
@@ -87,7 +89,7 @@ export async function runChecker(options: CheckerOptions): Promise<PredictionLin
       const verdicts = await reviewSubmission(
         { statement, constraints, code },
         // Each problem stands for one lab, so the per-lab limits apply per problem.
-        { model, labId: problemIndex + 1, solution, timeoutMs },
+        { model, labId: problemIndex + 1, solution, timeoutMs, budget },
       );
       if (verdicts.some((v) => v.decidedBy === "model" && v.unsureReason !== "model_off")) calls++;
 

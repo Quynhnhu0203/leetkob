@@ -3,6 +3,8 @@ import { checkHardRule } from "./hard-rules.js";
 import { ModelCallError, type ModelClient } from "../model/client.js";
 import { parseModelAnswer } from "./schema.js";
 import { verifyEvidence } from "./evidence.js";
+import type { LabBudget } from "./budget.js";
+import { buildModelPrompt } from "../model/prompt.js";
 
 /** One verdict for one constraint of one submission, as the TA's review queue receives it. */
 export interface ReviewVerdict {
@@ -29,6 +31,8 @@ export interface ReviewOptions {
   solution?: string | undefined;
   /** How long one model call may take before its constraints become unsure. */
   timeoutMs?: number | undefined;
+  /** The per-lab cost cap; the server and the checker always pass one. */
+  budget?: LabBudget | undefined;
 }
 
 export const DEFAULT_TIMEOUT_MS = 60_000;
@@ -106,21 +110,37 @@ async function judgeSemantic(
     );
   }
 
+  const request = {
+    statement: input.statement,
+    constraints: semantic.map((c) => ({ id: c.id, text: c.text })),
+    code: input.code,
+  };
+
+  // Guardrail 4: cost cap per lab. Reserve the worst case first; past the cap, no call.
+  const budget = options.budget;
+  const labId = options.labId ?? 0;
+  let reserved = 0;
+  if (budget) {
+    const r = budget.reserve(labId, buildModelPrompt(request));
+    if (r === undefined) {
+      const detail =
+        `Cost cap for this lab reached: $${budget.spentUsd(labId).toFixed(4)} of ` +
+        `$${budget.capUsd.toFixed(2)} spent, so the model was not called. Review this ` +
+        `constraint by hand.`;
+      return semantic.map((c) => unsure(c, "cost_cap", detail));
+    }
+    reserved = r;
+  }
+
   let text: string;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   try {
     // Guardrail 3: timeout. The deadline is ours; it does not rely on the client giving up.
     const reply = await withDeadline(
-      options.model.call(
-        {
-          statement: input.statement,
-          constraints: semantic.map((c) => ({ id: c.id, text: c.text })),
-          code: input.code,
-        },
-        { solution: options.solution, labId: options.labId },
-      ),
+      options.model.call(request, { solution: options.solution, labId: options.labId }),
       timeoutMs,
     );
+    budget?.settle(labId, reserved, reply.costUsd);
     text = reply.text;
   } catch (err) {
     const isTimeout = err instanceof ModelCallError && err.kind === "timeout";
