@@ -392,12 +392,17 @@ ${CLIENT_HELPERS}
         return;
       }
       const data = await res.json();
+      const sampleNote = '<p><small>Queue: every violation, every unsure and a random 10% of passes. ' +
+        (data.sampleDrawn
+          ? 'Pass sample drawn; ' + escapeHtml(data.passesNotQueued) + ' pass verdict(s) are not in the queue.'
+          : 'The pass sample is drawn once the lab has closed and every submission is judged.') +
+        ' Pending: ' + escapeHtml(data.pendingCount) + '.</small></p>';
       if (!data.items || data.items.length === 0) {
-        el.innerHTML = '<p><em>No submissions currently in Lab #' + escapeHtml(currentLabId) + ' review queue.</em></p>';
+        el.innerHTML = sampleNote + '<p><em>No submissions currently in Lab #' + escapeHtml(currentLabId) + ' review queue.</em></p>';
         return;
       }
 
-      let html = '<table role="grid"><thead><tr>' +
+      let html = sampleNote + '<table role="grid"><thead><tr>' +
         '<th>Sub #</th><th>Constraint</th><th>Verdict</th><th>Decided By</th><th>Deduction</th><th>Evidence</th><th>Action</th>' +
         '</tr></thead><tbody>';
 

@@ -125,8 +125,11 @@ export function registerPublish(app: FastifyInstance, store: Store, now: () => D
         });
       }
 
-      // 9. Every verdict in the review queue has been reviewed.
-      const pending = await store.pendingReviewCount(lab.id);
+      // 9. Every submission is judged, the pass sample is drawn (contract §3.1), and every
+      //    queued verdict has been reviewed.
+      const unjudged = await store.unjudgedCount(lab.id);
+      if (unjudged === 0) await store.drawPassSample(lab.id);
+      const pending = (await store.pendingReviewCount(lab.id)) + unjudged;
       if (pending > 0) {
         return sendProblem(reply, "reviews-pending", `${pending} verdict(s) still await review.`, {
           pendingReviews: pending,

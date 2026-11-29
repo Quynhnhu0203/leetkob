@@ -60,10 +60,20 @@ async function setup(verdicts: Verdict[], now: { t: Date }) {
       pendingCount: number;
       items: Array<{ submissionId: number; verdict: string; queueReason: string }>;
     }>();
-  const review = (submissionId: number, verdict: "pass" | "violation") =>
-    call("PUT", `/v1/labs/7/reviews/${submissionId}/C1`, "tok-ta", { verdict });
+  const review = async (submissionId: number, verdict: "pass" | "violation") => {
+    const res = await call("PUT", `/v1/labs/7/reviews/${submissionId}/C1`, "tok-ta", { verdict });
+    return res;
+  };
+  /** The TA confirms a queued verdict as it is (an unsure is resolved to pass, FAQ-09). */
+  const confirm = async (item: { submissionId: number; verdict: string }) => {
+    const res = await review(
+      item.submissionId,
+      item.verdict === "violation" ? "violation" : "pass",
+    );
+    expect(res.statusCode).toBe(200);
+  };
   const publish = (token: string) => call("POST", "/v1/labs/7/publish", token, { confirm: true });
-  return { store, ids, call, queue, review, publish };
+  return { store, ids, call, queue, review, confirm, publish };
 }
 
 describe("Human gate — the review queue (contract §3.1)", () => {
@@ -88,16 +98,16 @@ describe("Human gate — Publish is refused while a queued verdict is unreviewed
   it("refuses the TA (409), a TA of another class (404) and a student (403), then allows it", async () => {
     const now = { t: AFTER_CLOSE };
     const verdicts: Verdict[] = ["violation", "unsure", ...Array<Verdict>(10).fill("pass")];
-    const { queue, review, publish } = await setup(verdicts, now);
+    const { queue, review, confirm, publish } = await setup(verdicts, now);
 
     const items = (await queue()).items;
     const sampled = items.find((i) => i.queueReason === "sampled_pass")!;
-    for (const i of items) if (i !== sampled) await review(i.submissionId, "violation");
+    for (const i of items) if (i !== sampled) await confirm(i);
 
     // One sampled pass is still unreviewed.
     const asTa = await publish("tok-ta");
     expect(asTa.statusCode).toBe(409);
-    expect(asTa.json()).toMatchObject({ type: expect.stringContaining("reviews-pending") });
+    expect(asTa.json<{ type: string }>().type).toContain("reviews-pending");
     expect(asTa.json<{ pendingReviews: number }>().pendingReviews).toBe(1);
 
     const asOtherTa = await publish("tok-ta-other");
@@ -109,6 +119,14 @@ describe("Human gate — Publish is refused while a queued verdict is unreviewed
     expect((await publish("tok-ta")).statusCode).toBe(201);
   });
 
+  it("draws the pass sample itself when Publish comes before anyone opened the queue", async () => {
+    const now = { t: AFTER_CLOSE };
+    const { publish } = await setup(Array<Verdict>(10).fill("pass"), now);
+    const res = await publish("tok-ta");
+    expect(res.statusCode).toBe(409);
+    expect(res.json<{ pendingReviews: number }>().pendingReviews).toBe(1);
+  });
+
   it("a TA of another class or a student cannot publish even when nothing is pending", async () => {
     const now = { t: AFTER_CLOSE };
     const { publish } = await setup(["violation"], now);
@@ -118,9 +136,9 @@ describe("Human gate — Publish is refused while a queued verdict is unreviewed
 
   it("waits for a submission that is still being judged", async () => {
     const now = { t: AFTER_CLOSE };
-    const { store, queue, review, publish } = await setup(["violation"], now);
+    const { store, queue, confirm, publish } = await setup(["violation"], now);
     await store.createSubmission({ labId: 7, studentId: 102, code: "int main(){}" }); // queued
-    for (const i of (await queue()).items) await review(i.submissionId, "violation");
+    for (const i of (await queue()).items) await confirm(i);
 
     const res = await publish("tok-ta");
     expect(res.statusCode).toBe(409);
@@ -140,14 +158,14 @@ describe("Human gate — Publish is refused while a queued verdict is unreviewed
 describe("Human gate — Publish is the only way a deduction reaches a student (§4.6)", () => {
   it("shows the student nothing about constraints before Publish, the TA's deduction after", async () => {
     const now = { t: AFTER_CLOSE };
-    const { ids, call, queue, review, publish } = await setup(["violation", "pass"], now);
+    const { ids, call, queue, confirm, publish } = await setup(["violation", "pass"], now);
     const mine = () => call("GET", `/v1/submissions/${ids[0]}`, "tok-stu");
 
     const before = await mine();
     expect(before.statusCode).toBe(200);
     expect(before.body).not.toMatch(/deduction|violation|evidence/);
 
-    for (const i of (await queue()).items) await review(i.submissionId, "violation");
+    for (const i of (await queue()).items) await confirm(i);
     expect((await publish("tok-ta")).statusCode).toBe(201);
 
     const after = (await mine()).json<{
@@ -167,12 +185,12 @@ describe("Human gate — Publish is the only way a deduction reaches a student (
 
   it("refuses a review change after Publish with 409 lab-published", async () => {
     const now = { t: AFTER_CLOSE };
-    const { ids, queue, review, publish } = await setup(["violation"], now);
-    for (const i of (await queue()).items) await review(i.submissionId, "violation");
+    const { ids, queue, review, confirm, publish } = await setup(["violation"], now);
+    for (const i of (await queue()).items) await confirm(i);
     expect((await publish("tok-ta")).statusCode).toBe(201);
 
     const res = await review(ids[0]!, "pass");
     expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({ type: expect.stringContaining("lab-published") });
+    expect(res.json<{ type: string }>().type).toContain("lab-published");
   });
 });

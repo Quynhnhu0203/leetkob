@@ -1,3 +1,5 @@
+import { randomInt } from "node:crypto";
+
 export type Role = "admin" | "ta" | "student";
 
 export interface User {
@@ -60,9 +62,34 @@ export interface ReviewItem {
   unsureReason?: UnsureReason | undefined;
   /** Why the verdict is unsure, in words the TA reads. */
   unsureDetail?: string | undefined;
+  /** In the TA's review queue (contract §3.1): only queued verdicts block Publish. */
+  queued: boolean;
+  queueReason?: QueueReason | undefined;
   reviewed: boolean;
   reviewedBy?: number;
   reviewedAt?: string;
+}
+
+export type QueueReason = "violation" | "unsure" | "sampled_pass";
+
+/** A verdict as the checker hands it over; the store decides whether it is queued. */
+export type NewVerdict = Omit<
+  ReviewItem,
+  "reviewed" | "queued" | "queueReason" | "reviewedBy" | "reviewedAt"
+>;
+
+/** ceil(10%) of the passes go to the review queue (brief §3). */
+export function passSampleSize(passes: number): number {
+  return Math.ceil(passes / 10);
+}
+
+export interface StoreOptions {
+  /** Uniform in [0, 1). The server's own random source; tests pin it with a seed. */
+  random?: () => number;
+}
+
+function cryptoRandom(): number {
+  return randomInt(0, 2 ** 32) / 2 ** 32;
 }
 
 export interface Submission {
@@ -86,7 +113,12 @@ export interface Store {
   isTaOfClass(userId: number, classId: number): Promise<boolean>;
   isStudentOfClass(userId: number, classId: number): Promise<boolean>;
   publication(labId: number): Promise<Publication | undefined>;
+  /** Queued verdicts not yet reviewed (contract §3.1). */
   pendingReviewCount(labId: number): Promise<number>;
+  /** Submissions of the lab whose verdicts do not exist yet. */
+  unjudgedCount(labId: number): Promise<number>;
+  /** Tops the queue up to ceil(10%) of the lab's passes, at random; returns how many it added. */
+  drawPassSample(labId: number): Promise<number>;
   publish(
     labId: number,
     by: number,
@@ -109,11 +141,7 @@ export interface Store {
   createSubmission(data: { labId: number; studentId: number; code: string }): Promise<Submission>;
   submission(id: number): Promise<Submission | undefined>;
   listSubmissions(labId: number): Promise<Submission[]>;
-  setSubmissionJudged(
-    id: number,
-    testVerdict: string,
-    verdicts: Array<Omit<ReviewItem, "reviewed">>,
-  ): Promise<boolean>;
+  setSubmissionJudged(id: number, testVerdict: string, verdicts: NewVerdict[]): Promise<boolean>;
 
   // Review Queue
   getReviewQueue(labId: number): Promise<ReviewItem[]>;
@@ -155,6 +183,9 @@ export interface Seed {
     evidence?: EvidenceLine[];
     deduction?: number;
     decidedBy?: "hard_rule" | "model" | "ta";
+    /** Seeded verdicts are in the queue unless this says otherwise. */
+    queued?: boolean;
+    queueReason?: QueueReason;
     reviewed: boolean;
   }[];
 }
@@ -174,7 +205,10 @@ export class InMemoryStore implements Store {
   private nextSubmissionId = 100;
   private nextTestId = 1;
 
-  constructor(seed: Seed = {}) {
+  private readonly random: () => number;
+
+  constructor(seed: Seed = {}, options: StoreOptions = {}) {
+    this.random = options.random ?? cryptoRandom;
     for (const u of seed.users ?? []) this.users.set(u.token, { id: u.id, role: u.role });
     for (const c of seed.classes ?? []) {
       this.classTas.set(c.id, new Set(c.taIds));
@@ -217,6 +251,8 @@ export class InMemoryStore implements Store {
         evidence: r.evidence ?? [],
         deduction: r.deduction ?? 3,
         decidedBy: r.decidedBy ?? "hard_rule",
+        queued: r.queued ?? true,
+        queueReason: (r.queued ?? true) ? (r.queueReason ?? "violation") : undefined,
         reviewed: r.reviewed,
       });
     }
@@ -258,7 +294,9 @@ export class InMemoryStore implements Store {
   }
 
   pendingReviewCount(labId: number): Promise<number> {
-    return Promise.resolve(this.reviewItems.filter((r) => r.labId === labId && !r.reviewed).length);
+    return Promise.resolve(
+      this.reviewItems.filter((r) => r.labId === labId && r.queued && !r.reviewed).length,
+    );
   }
 
   publish(
@@ -348,11 +386,7 @@ export class InMemoryStore implements Store {
     return Promise.resolve(list.map((s) => ({ ...s })));
   }
 
-  setSubmissionJudged(
-    id: number,
-    testVerdict: string,
-    verdicts: Array<Omit<ReviewItem, "reviewed">>,
-  ): Promise<boolean> {
+  setSubmissionJudged(id: number, testVerdict: string, verdicts: NewVerdict[]): Promise<boolean> {
     const sub = this.submissions.get(id);
     if (!sub) return Promise.resolve(false);
     if (sub.status === "judged") {
@@ -362,13 +396,48 @@ export class InMemoryStore implements Store {
     sub.testVerdict = testVerdict;
     sub.judgedAt = new Date();
 
+    // Every violation and every unsure goes to the review queue now; a pass waits for the
+    // sample, drawn once the lab has closed (drawPassSample).
     for (const v of verdicts) {
       this.reviewItems.push({
         ...v,
+        queued: v.verdict !== "pass",
+        queueReason: v.verdict === "pass" ? undefined : v.verdict,
         reviewed: false,
       });
     }
     return Promise.resolve(true);
+  }
+
+  unjudgedCount(labId: number): Promise<number> {
+    let n = 0;
+    for (const s of this.submissions.values()) {
+      if (s.labId === labId && s.status !== "judged") n++;
+    }
+    return Promise.resolve(n);
+  }
+
+  drawPassSample(labId: number): Promise<number> {
+    const passes = this.reviewItems.filter(
+      (r) =>
+        r.labId === labId &&
+        (r.queueReason === "sampled_pass" || (!r.queued && r.verdict === "pass")),
+    );
+    const alreadySampled = passes.filter((r) => r.queueReason === "sampled_pass").length;
+    const need = passSampleSize(passes.length) - alreadySampled;
+    // Candidates in submission order; a partial Fisher–Yates picks `need` of them uniformly.
+    const candidates = passes
+      .filter((r) => !r.queued)
+      .sort(
+        (a, b) => a.submissionId - b.submissionId || a.constraintId.localeCompare(b.constraintId),
+      );
+    for (let k = 0; k < need && k < candidates.length; k++) {
+      const j = k + Math.floor(this.random() * (candidates.length - k));
+      [candidates[k], candidates[j]] = [candidates[j]!, candidates[k]!];
+      candidates[k]!.queued = true;
+      candidates[k]!.queueReason = "sampled_pass";
+    }
+    return Promise.resolve(Math.max(0, Math.min(need, candidates.length)));
   }
 
   getReviewQueue(labId: number): Promise<ReviewItem[]> {

@@ -13,6 +13,7 @@ export const PROBLEMS = {
   validation: { status: 400, title: "Invalid request" },
   "lab-still-open": { status: 409, title: "Lab still open" },
   "reviews-pending": { status: 409, title: "Reviews pending" },
+  "lab-published": { status: 409, title: "Lab already published" },
   internal: { status: 500, title: "Internal error" },
 } as const;
 
