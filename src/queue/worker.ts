@@ -1,5 +1,6 @@
 import type { SubmissionQueue, SubmissionJob } from "./queue.js";
-import type { Store, ReviewItem, Lab, Constraint, LabTest } from "../store.js";
+import type { Store, Lab, Constraint, LabTest } from "../store.js";
+import type { ReviewVerdict } from "../reviewer/pipeline.js";
 import { judgeInSandbox, type JudgeResult, type TestCase } from "../sandbox/runner.js";
 
 export type JudgeFunction = (sourceCode: string, tests: TestCase[]) => Promise<JudgeResult>;
@@ -8,7 +9,7 @@ export type ConstraintReviewerFunction = (
   code: string,
   lab: Lab,
   constraints: Constraint[],
-) => Promise<Array<Omit<ReviewItem, "reviewed">>>;
+) => Promise<ReviewVerdict[]>;
 
 export interface WorkerOptions {
   queue: SubmissionQueue;
@@ -103,7 +104,7 @@ export class JudgeWorker {
       const judgeRes = await this.judgeFn(job.code, testCases);
 
       // 2. Constraint review (only for Accepted submissions)
-      let reviewVerdicts: Array<Omit<ReviewItem, "reviewed">> = [];
+      let reviewVerdicts: ReviewVerdict[] = [];
       if (judgeRes.verdict === "AC" && this.reviewerFn) {
         const constraints = await this.store.getConstraints(job.labId);
         reviewVerdicts = await this.reviewerFn(job.code, lab, constraints);
@@ -112,6 +113,7 @@ export class JudgeWorker {
       // 3. Atomically save judged status and verdicts
       const formattedVerdicts = reviewVerdicts.map((v) => ({
         ...v,
+        labId: lab.id,
         submissionId: sub.id,
       }));
 

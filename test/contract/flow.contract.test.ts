@@ -3,8 +3,7 @@ import { buildApp } from "../../src/app.js";
 import { InMemoryStore, type Seed } from "../../src/store.js";
 import { InMemorySubmissionQueue } from "../../src/queue/queue.js";
 import { JudgeWorker } from "../../src/queue/worker.js";
-import { reviewConstraints } from "../../src/reviewer/limits.js";
-import { OfflineFakeModelClient } from "../../src/model/client.js";
+import { reviewSubmission } from "../../src/reviewer/pipeline.js";
 
 const SEED: Seed = {
   users: [
@@ -99,12 +98,12 @@ describe("End-to-End Flow — Rubric Criterion 1", () => {
         testResults: [{ testId: 1, verdict: "AC" as const, timeMs: 40 }],
       });
 
-    const fakeModel = new OfflineFakeModelClient();
     const worker = new JudgeWorker({
       queue,
       store,
       judgeFn: fakeJudge,
-      reviewerFn: (code, lab, constraints) => reviewConstraints(code, lab, constraints, fakeModel),
+      reviewerFn: (code, lab, constraints) =>
+        reviewSubmission({ statement: lab.statement ?? "", constraints, code }, { model: null }),
     });
 
     let currentTime = new Date("2026-11-25T10:00:00.000Z");

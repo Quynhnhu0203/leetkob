@@ -1,9 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkHardRule } from "./reviewer/hard-rules.js";
-import { GeminiModelClient, OfflineFakeModelClient, type ModelClient } from "./model/client.js";
-import { validateAndVerifyModelOutput } from "./reviewer/limits.js";
+import { GeminiModelClient, type ModelClient } from "./model/client.js";
+import { reviewSubmission } from "./reviewer/pipeline.js";
 import type { Constraint } from "./store.js";
 
 export interface PredictionLine {
@@ -13,154 +12,100 @@ export interface PredictionLine {
   evidence: Array<{ line: number; text: string }>;
 }
 
-const DEFAULT_TIMEOUT_MS = 25_000;
+const DEFAULT_TIMEOUT_MS = 60_000;
 
-async function callWithTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms`)), ms);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-export async function runChecker(options: {
+export interface CheckerOptions {
   dataDir: string;
   outputFile: string;
   logFile?: string | undefined;
   delayMs?: number | undefined;
   timeoutMs?: number | undefined;
+  /** A model to use instead of Gemini (tests pass a fake). */
   modelClient?: ModelClient | undefined;
   modelOff?: boolean | undefined;
-}): Promise<PredictionLine[]> {
-  const modelOff =
-    options.modelOff ?? (process.env.MODEL_OFF === "1" || !process.env.GEMINI_API_KEY);
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const logFilePath =
-    options.logFile ||
-    process.env.LLM_CALL_LOG_PATH ||
-    path.resolve(process.cwd(), "call-log.jsonl");
+}
 
-  if (!modelOff && !options.modelClient) {
-    await fs.rm(logFilePath, { force: true });
+async function readDirSafe(dir: string): Promise<string[]> {
+  try {
+    return (await fs.readdir(dir)).sort();
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Runs the checker on a dataset folder (problems/ and solutions/, the layout of eval/README.md)
+ * and writes one prediction line per (solution, constraint). It reads no labels.
+ */
+export async function runChecker(options: CheckerOptions): Promise<PredictionLine[]> {
+  const modelOff =
+    options.modelOff ??
+    (options.modelClient === undefined &&
+      (process.env.MODEL_OFF === "1" || !process.env.GEMINI_API_KEY));
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+  let model: ModelClient | null = null;
+  if (!modelOff) {
+    if (options.modelClient) {
+      model = options.modelClient;
+    } else {
+      const logFilePath = options.logFile || process.env.LLM_CALL_LOG_PATH || undefined;
+      if (logFilePath) await fs.rm(logFilePath, { force: true });
+      model = new GeminiModelClient({ logFilePath, timeoutMs });
+    }
   }
 
-  const client =
-    options.modelClient ??
-    (modelOff
-      ? new OfflineFakeModelClient()
-      : new GeminiModelClient({
-          logFilePath,
-          timeoutMs,
-        }));
-
+  const predictions: PredictionLine[] = [];
   const problemsDir = path.join(options.dataDir, "problems");
   const solutionsDir = path.join(options.dataDir, "solutions");
+  let calls = 0;
 
-  const problemNames = await fs.readdir(problemsDir);
-  const predictions: PredictionLine[] = [];
-
-  for (const prob of problemNames.sort()) {
+  for (const [problemIndex, prob] of (await readDirSafe(problemsDir)).entries()) {
     const probDir = path.join(problemsDir, prob);
-    const probStat = await fs.stat(probDir);
-    if (!probStat.isDirectory()) continue;
-
-    const stmtPath = path.join(probDir, "statement.md");
-    const constrPath = path.join(probDir, "constraints.json");
+    if (!(await fs.stat(probDir)).isDirectory()) continue;
 
     let statement = "";
     try {
-      statement = await fs.readFile(stmtPath, "utf8");
+      statement = await fs.readFile(path.join(probDir, "statement.md"), "utf8");
     } catch {
       // statement optional
     }
+    const constraints = JSON.parse(
+      await fs.readFile(path.join(probDir, "constraints.json"), "utf8"),
+    ) as Constraint[];
 
-    const constrContent = await fs.readFile(constrPath, "utf8");
-    const constraints = JSON.parse(constrContent) as Constraint[];
-
-    const solProbDir = path.join(solutionsDir, prob);
-    let solFiles: string[] = [];
-    try {
-      solFiles = (await fs.readdir(solProbDir)).filter((f) => f.endsWith(".cpp")).sort();
-    } catch {
-      continue;
-    }
-
+    const solFiles = (await readDirSafe(path.join(solutionsDir, prob))).filter((f) =>
+      f.endsWith(".cpp"),
+    );
     for (const solFile of solFiles) {
-      const solId = solFile.replace(/\.cpp$/, "");
-      const solutionKey = `${prob}/${solId}`;
-      const code = await fs.readFile(path.join(solProbDir, solFile), "utf8");
+      const solution = `${prob}/${solFile.replace(/\.cpp$/, "")}`;
+      const code = await fs.readFile(path.join(solutionsDir, prob, solFile), "utf8");
 
-      for (const c of constraints) {
-        // 1. Hard rules first for ban-list constraints (model is never called)
-        const hardRes = checkHardRule(code, c.text);
-        if (hardRes.isBanList && hardRes.verdict) {
-          predictions.push({
-            solution: solutionKey,
-            constraint: c.id,
-            verdict: hardRes.verdict,
-            evidence: hardRes.evidence ?? [],
-          });
-          continue;
-        }
+      if (model && calls > 0 && options.delayMs && options.delayMs > 0) {
+        await new Promise((r) => setTimeout(r, options.delayMs));
+      }
+      const verdicts = await reviewSubmission(
+        { statement, constraints, code },
+        // Each problem stands for one lab, so the per-lab limits apply per problem.
+        { model, labId: problemIndex + 1, solution },
+      );
+      if (verdicts.some((v) => v.decidedBy === "model" && v.unsureReason !== "model_off")) calls++;
 
-        // 2. Semantic constraint
-        if (modelOff) {
-          predictions.push({
-            solution: solutionKey,
-            constraint: c.id,
-            verdict: "unsure",
-            evidence: [],
-          });
-          continue;
-        }
-
-        if (options.delayMs && options.delayMs > 0) {
-          await new Promise((r) => setTimeout(r, options.delayMs));
-        }
-
-        try {
-          const raw = await callWithTimeout(
-            client.call(
-              {
-                statement,
-                constraint: { id: c.id, text: c.text },
-                code,
-              },
-              { solution: solutionKey, constraint: c.id },
-            ),
-            timeoutMs,
-          );
-          const validated = validateAndVerifyModelOutput(raw, code);
-          predictions.push({
-            solution: solutionKey,
-            constraint: c.id,
-            verdict: validated.verdict,
-            evidence: validated.evidence,
-          });
-        } catch {
-          predictions.push({
-            solution: solutionKey,
-            constraint: c.id,
-            verdict: "unsure",
-            evidence: [],
-          });
-        }
+      for (const v of verdicts) {
+        predictions.push({
+          solution,
+          constraint: v.constraintId,
+          verdict: v.verdict,
+          evidence: v.evidence.map((e) => ({ line: e.line, text: e.text })),
+        });
       }
     }
   }
 
-  // Write predictions to JSONL file
   await fs.mkdir(path.dirname(path.resolve(options.outputFile)), { recursive: true });
   const content =
     predictions.length > 0 ? predictions.map((p) => JSON.stringify(p)).join("\n") + "\n" : "";
   await fs.writeFile(options.outputFile, content, "utf8");
-
   return predictions;
 }
 
@@ -178,7 +123,7 @@ async function main() {
   let dataDir = ".";
   let outputFile = "predictions.jsonl";
   let logFile: string | undefined;
-  let delayMs = 0;
+  let delayMs = Number(process.env.LLM_DELAY_MS) || 0;
 
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--data" && args[i + 1]) {
@@ -192,7 +137,9 @@ async function main() {
     }
   }
 
-  await runChecker({ dataDir, outputFile, logFile, delayMs });
+  const rawTimeout = Number(process.env.LLM_TIMEOUT_MS);
+  const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : undefined;
+  await runChecker({ dataDir, outputFile, logFile, delayMs, timeoutMs });
 }
 
 const isDirectRun =
