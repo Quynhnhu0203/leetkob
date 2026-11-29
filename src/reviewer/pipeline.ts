@@ -145,6 +145,10 @@ async function judgeSemantic(
     text = reply.text;
   } catch (err) {
     const isTimeout = err instanceof ModelCallError && err.kind === "timeout";
+    // A request the provider refused (HTTP error, no key) is not billed; a timeout may be.
+    if (err instanceof ModelCallError && (err.kind === "http" || err.kind === "no_key")) {
+      budget?.settle(labId, reserved, 0);
+    }
     return semantic.map((c) =>
       isTimeout
         ? unsure(c, "timeout", `The model did not answer within ${timeoutMs / 1000} s.`)

@@ -263,6 +263,47 @@ describe("Checker CLI — standalone dataset execution", () => {
     }
   });
 
+  it("retries a submission whose model call failed, then uses the answer", async () => {
+    const tmpOut = path.join(os.tmpdir(), `leetkob-pred-r-${Date.now()}.jsonl`);
+    let n = 0;
+    const fake = new FakeModelClient((req) => {
+      n++;
+      if (n === 1) throw new ModelCallError("http", "HTTP 429", 429);
+      return JSON.stringify({
+        results: req.constraints.map((c) => ({ constraint: c.id, verdict: "pass", evidence: [] })),
+      });
+    });
+    try {
+      const preds = await runChecker({
+        dataDir: evalDir,
+        outputFile: tmpOut,
+        modelClient: fake,
+        retryDelaysMs: [0],
+      });
+      expect(fake.calls).toHaveLength(40); // 39 + the one retry
+      expect(preds.filter((p) => p.verdict === "unsure")).toHaveLength(0);
+    } finally {
+      await fs.rm(tmpOut, { force: true });
+    }
+  });
+
+  it("past its stop time it leaves the model out and still writes every pair", async () => {
+    const tmpOut = path.join(os.tmpdir(), `leetkob-pred-s-${Date.now()}.jsonl`);
+    const fake = new FakeModelClient(() => "{}");
+    try {
+      const preds = await runChecker({
+        dataDir: evalDir,
+        outputFile: tmpOut,
+        modelClient: fake,
+        stopModelAfterMs: 0,
+      });
+      expect(fake.calls).toHaveLength(0);
+      expect(preds).toHaveLength(102);
+    } finally {
+      await fs.rm(tmpOut, { force: true });
+    }
+  });
+
   it("with a model: one call per solution that has a semantic constraint", async () => {
     const tmpOut = path.join(os.tmpdir(), `leetkob-pred-m-${Date.now()}.jsonl`);
     const fake = new FakeModelClient((req) =>

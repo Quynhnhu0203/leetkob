@@ -86,6 +86,8 @@ jobs:
         with: { node-version-file: .nvmrc, cache: npm }
       - name: Build checker image
         run: docker build -f Dockerfile.checker -t leetkob-checker .
+      - name: The image reaches the model host through HTTPS_PROXY (as in the marking run)
+        run: node tools/proxy-probe.mjs leetkob-checker
       - name: Run checker image, model off, network none (dev set and our own cases)
         run: |
           for set in eval eval-own; do
