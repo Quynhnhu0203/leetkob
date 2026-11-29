@@ -105,16 +105,20 @@ export class JudgeWorker {
 
       // 2. Constraint review (only for Accepted submissions)
       let reviewVerdicts: ReviewVerdict[] = [];
+      const constraints = await this.store.getConstraints(job.labId);
       if (judgeRes.verdict === "AC" && this.reviewerFn) {
-        const constraints = await this.store.getConstraints(job.labId);
         reviewVerdicts = await this.reviewerFn(job.code, lab, constraints);
       }
 
-      // 3. Atomically save judged status and verdicts
+      // 3. Atomically save judged status and verdicts.
+      // Guardrail 5: the deduction is the one the TA declared for the constraint, set last so
+      // nothing the checker returned (or the model said) can replace it.
+      const taDeduction = new Map(constraints.map((c) => [c.id, c.deduction]));
       const formattedVerdicts = reviewVerdicts.map((v) => ({
         ...v,
         labId: lab.id,
         submissionId: sub.id,
+        deduction: taDeduction.get(v.constraintId) ?? 0,
       }));
 
       const saved = await this.store.setSubmissionJudged(

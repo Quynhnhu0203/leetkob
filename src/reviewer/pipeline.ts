@@ -6,12 +6,15 @@ import { verifyEvidence } from "./evidence.js";
 import type { LabBudget } from "./budget.js";
 import { buildModelPrompt } from "../model/prompt.js";
 
-/** One verdict for one constraint of one submission, as the TA's review queue receives it. */
+/**
+ * One verdict for one constraint of one submission, as the TA's review queue receives it.
+ * It has no deduction on purpose (guardrail 5): the checker produces verdicts only, and the
+ * deduction is attached afterwards from the constraint the TA declared.
+ */
 export interface ReviewVerdict {
   constraintId: string;
   verdict: "pass" | "violation" | "unsure";
   evidence: EvidenceLine[];
-  deduction: number;
   decidedBy: "hard_rule" | "model";
   unsureReason?: UnsureReason | undefined;
   /** What the TA reads next to an unsure verdict. */
@@ -59,7 +62,6 @@ function unsure(c: Constraint, reason: UnsureReason, detail: string): ReviewVerd
     constraintId: c.id,
     verdict: "unsure",
     evidence: [],
-    deduction: c.deduction,
     decidedBy: "model",
     unsureReason: reason,
     unsureDetail: detail,
@@ -85,7 +87,6 @@ export async function reviewSubmission(
         constraintId: c.id,
         verdict: hard.verdict,
         evidence: hard.evidence ?? [],
-        deduction: c.deduction,
         decidedBy: "hard_rule",
       });
     } else {
@@ -170,7 +171,6 @@ async function judgeSemantic(
         constraintId: c.id,
         verdict: "pass",
         evidence: [],
-        deduction: c.deduction,
         decidedBy: "model",
       };
     }
@@ -190,7 +190,6 @@ async function judgeSemantic(
       constraintId: c.id,
       verdict: "violation",
       evidence: checked.lines,
-      deduction: c.deduction,
       decidedBy: "model",
     };
   });
