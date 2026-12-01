@@ -103,6 +103,9 @@ describe("Guardrail 5 — no deduction from the model", () => {
     const items = res.json<{ items: Array<Record<string, unknown>> }>().items;
     const c2 = items.find((i) => i.constraintId === "C2");
     expect(c2).toMatchObject({ verdict: "violation", deduction: 7 });
-    expect(items.find((i) => i.constraintId === "C1")).toMatchObject({ deduction: 3 });
+    // C1 passed (hard rule), so it is not in the queue until the pass sample is drawn
+    // (contract §3.1); the stored verdict still carries the TA's deduction.
+    const stored = await store.getReviewQueue(5);
+    expect(stored.find((i) => i.constraintId === "C1")).toMatchObject({ deduction: 3 });
   });
 });

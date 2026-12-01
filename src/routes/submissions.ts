@@ -116,18 +116,39 @@ export function registerSubmissionRoutes(
       }
 
       const pub = await store.publication(lab.id);
-      const isPublished = Boolean(pub);
-
-      // Theo FAQ-08: https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-08
-      // Before publishing, student sees ONLY test status (AC, WA, etc.); constraint reviews remain hidden.
-      return reply.code(200).send({
+      const base = {
         id: sub.id,
         labId: sub.labId,
         status: sub.status,
         testVerdict: sub.testVerdict,
         submittedAt: sub.submittedAt.toISOString(),
-        published: isPublished,
-        constraintReview: isPublished ? "published" : "hidden_until_published",
+        published: Boolean(pub),
+      };
+
+      // Theo FAQ-08: https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-08
+      // Before publishing, student sees ONLY test status (AC, WA, etc.); constraint reviews remain hidden.
+      if (!pub) {
+        return reply.code(200).send({ ...base, constraintReview: "hidden_until_published" });
+      }
+
+      // Contract §4.6: Publish is the only path by which a deduction reaches a student. Every
+      // queued verdict was reviewed by a TA before it; the deduction is the TA's.
+      const verdicts = (await store.getReviewQueue(lab.id)).filter(
+        (r) => r.submissionId === sub.id,
+      );
+      const constraints = verdicts.map((r) => ({
+        constraintId: r.constraintId,
+        verdict: r.verdict,
+        deduction: r.verdict === "violation" ? r.deduction : 0,
+        evidence: r.verdict === "violation" ? r.evidence : [],
+      }));
+      return reply.code(200).send({
+        ...base,
+        constraintReview: "published",
+        review: {
+          totalDeduction: constraints.reduce((sum, c) => sum + c.deduction, 0),
+          constraints,
+        },
       });
     }
 

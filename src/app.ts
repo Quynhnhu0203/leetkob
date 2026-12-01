@@ -34,7 +34,7 @@ export function buildApp({
 
   // 2. API Routes
   registerPublish(app, store, now);
-  registerLabRoutes(app, store);
+  registerLabRoutes(app, store, now);
   registerSubmissionRoutes(app, store, activeQueue, now);
 
   app.setNotFoundHandler((_req, reply) => sendProblem(reply, "not-found", "No such resource."));

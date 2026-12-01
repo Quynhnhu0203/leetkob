@@ -38,7 +38,11 @@ async function requireTaLab(
   return { user, lab };
 }
 
-export function registerLabRoutes(app: FastifyInstance, store: Store): void {
+export function registerLabRoutes(
+  app: FastifyInstance,
+  store: Store,
+  now: () => Date = () => new Date(),
+): void {
   // GET /v1/labs — List labs visible to caller (FAQ-01 class isolation)
   app.get("/v1/labs", async (req, reply) => {
     const user = await authenticate(req, store);
@@ -189,16 +193,25 @@ export function registerLabRoutes(app: FastifyInstance, store: Store): void {
     return reply.code(201).send(t);
   });
 
-  // GET /v1/labs/:labId/reviews — TA opens the review queue
+  // GET /v1/labs/:labId/reviews — TA opens the review queue (contract §3.1)
   app.get<LabParams>("/v1/labs/:labId/reviews", async (req, reply) => {
     const found = await requireTaLab(req, reply, store);
     if (!found) return reply;
+    const { lab } = found;
 
-    const queue = await store.getReviewQueue(found.lab.id);
+    // The pass sample is drawn by the server once the lab has closed and every submission is
+    // judged, so every pass of the lab has the same chance of being reviewed.
+    const sampleDrawn = now() >= lab.closesAt && (await store.unjudgedCount(lab.id)) === 0;
+    if (sampleDrawn) await store.drawPassSample(lab.id);
+
+    const all = await store.getReviewQueue(lab.id);
+    const items = all.filter((item) => item.queued);
     return reply.code(200).send({
-      labId: found.lab.id,
-      pendingCount: queue.filter((item) => !item.reviewed).length,
-      items: queue,
+      labId: lab.id,
+      pendingCount: items.filter((item) => !item.reviewed).length,
+      sampleDrawn,
+      passesNotQueued: all.filter((item) => !item.queued).length,
+      items,
     });
   });
 
@@ -208,6 +221,15 @@ export function registerLabRoutes(app: FastifyInstance, store: Store): void {
     async (req, reply) => {
       const found = await requireTaLab(req, reply, store);
       if (!found) return reply;
+
+      // Contract §4.6: after Publish every verdict and deduction is frozen.
+      if (await store.publication(found.lab.id)) {
+        return sendProblem(
+          reply,
+          "lab-published",
+          "This lab is published; its verdicts are frozen.",
+        );
+      }
 
       const subId = parseId(req.params.submissionId);
       if (!subId) {
