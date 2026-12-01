@@ -4,9 +4,28 @@ import os from "node:os";
 import path from "node:path";
 import { stripCodeForModel } from "../../src/model/stripper.js";
 import { buildModelPrompt } from "../../src/model/prompt.js";
-import { GeminiModelClient, OfflineFakeModelClient } from "../../src/model/client.js";
+import { GeminiModelClient, ModelCallError } from "../../src/model/client.js";
+import { FakeModelClient } from "../../src/model/fake.js";
 import { costUsd, priceFor } from "../../src/model/pricing.js";
 import { runChecker } from "../../src/checker-cli.js";
+
+const REQ = {
+  statement: "Sort",
+  constraints: [{ id: "C2", text: "Merge sort" }],
+  code: "int main(){}",
+};
+
+function geminiResponse(text: string, modelVersion: string, usage: Record<string, number>) {
+  return new Response(
+    JSON.stringify({
+      responseId: `provider-${modelVersion}`,
+      modelVersion,
+      candidates: [{ content: { parts: [{ text }] } }],
+      usageMetadata: usage,
+    }),
+    { status: 200 },
+  );
+}
 
 describe("Model Stripper — Identity and Comment Sanitization", () => {
   it("strips comments while preserving line count", () => {
@@ -27,8 +46,6 @@ int main() {
     expect(stripped).not.toContain("Block comment");
     expect(stripped).not.toContain("print hello");
     expect(stripped).toContain("int main()");
-
-    // Verify line count is preserved exactly
     expect(stripped.split("\n").length).toBe(raw.split("\n").length);
   });
 });
@@ -37,28 +54,24 @@ describe("Model Prompt Generation", () => {
   it("sends only statement, constraints, and stripped code — no student identity", () => {
     const prompt = buildModelPrompt({
       statement: "Implement merge sort on an array of integers.",
-      constraint: {
-        id: "C2",
-        text: "Sort with a merge sort you wrote yourself: split the range, sort both halves, merge them.",
-      },
+      constraints: [
+        { id: "C2", text: "Sort with a merge sort you wrote yourself." },
+        { id: "C3", text: "Free every block you allocate." },
+      ],
       code: `// Student 23120099
 void mergeSort() {}
 int main() {}`,
     });
 
     expect(prompt).toContain("Implement merge sort on an array of integers.");
-    expect(prompt).toContain("Sort with a merge sort you wrote yourself");
-    expect(prompt).toContain("void mergeSort()");
+    expect(prompt).toContain("[C2] Sort with a merge sort you wrote yourself.");
+    expect(prompt).toContain("[C3] Free every block you allocate.");
+    expect(prompt).toContain("2: void mergeSort() {}");
     expect(prompt).not.toContain("23120099");
-    expect(prompt).not.toContain("Student 23120099");
-
-    // Must never leak dev-set filenames or specific problem tuning
+    // Never tuned to the dev set
     expect(prompt).not.toContain("sort-merge/s05");
     expect(prompt).not.toContain("labels.jsonl");
-
-    // Checks schema instructions
-    expect(prompt).toContain('"verdict": "pass" | "violation" | "unsure"');
-    expect(prompt).toContain('"evidence"');
+    expect(prompt).toContain('"results"');
   });
 });
 
@@ -91,19 +104,11 @@ describe("Model prices (Gemini Developer API, paid tier, Standard, USD per 1M to
 
   it("logs thinking tokens and prices the call by the model that answered", async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          responseId: "provider-req-cost",
-          modelVersion: "gemini-3.8-flash",
-          candidates: [{ content: { parts: [{ text: '{"verdict":"pass","evidence":[]}' }] } }],
-          usageMetadata: {
-            promptTokenCount: 1000,
-            candidatesTokenCount: 40,
-            thoughtsTokenCount: 200,
-          },
-        }),
-        { status: 200 },
-      ),
+      geminiResponse('{"results":[]}', "gemini-3.8-flash", {
+        promptTokenCount: 1000,
+        candidatesTokenCount: 40,
+        thoughtsTokenCount: 200,
+      }),
     );
     vi.stubGlobal("fetch", fetchMock);
     try {
@@ -113,11 +118,8 @@ describe("Model prices (Gemini Developer API, paid tier, Standard, USD per 1M to
         fallbackModel: "",
         now: () => nov2026,
       });
-      await client.call({
-        statement: "Sort",
-        constraint: { id: "C2", text: "Merge sort" },
-        code: "int main(){}",
-      });
+      const reply = await client.call(REQ);
+      expect(reply.costUsd).toBeCloseTo(0.00165, 10);
       const entry = client.getCallLog()[0];
       expect(entry?.thoughtsTokens).toBe(200);
       expect(entry?.totalTokens).toBe(1240);
@@ -128,45 +130,45 @@ describe("Model prices (Gemini Developer API, paid tier, Standard, USD per 1M to
   });
 });
 
-describe("Model Call Log and Cost Arithmetic", () => {
-  it("logs model calls with provider request id, tokens, and cost", async () => {
-    const fakeClient = new OfflineFakeModelClient({
-      "C2:void mergeSort() {}": {
-        verdict: "pass",
-        evidence: [],
-      },
-    });
-
-    const res = await fakeClient.call({
-      statement: "Sort array",
-      constraint: { id: "C2", text: "Sort with own merge sort" },
-      code: "void mergeSort() {}",
-    });
-
-    expect(res.verdict).toBe("pass");
-    const log = fakeClient.getCallLog();
-    expect(log.length).toBe(1);
-    expect(log[0]?.requestId).toMatch(/^fake-req-/);
-    expect(log[0]?.model).toBe("offline-fake-model");
-    expect(log[0]?.promptTokens).toBeGreaterThan(0);
-    expect(log[0]?.totalTokens).toBeGreaterThan(0);
-    expect(log[0]?.parsedOutput?.verdict).toBe("pass");
+describe("Gemini client — raw text, fallbacks, typed errors", () => {
+  it("sends the key in a header, never in the URL", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(geminiResponse("{}", "gemini-3.8-flash", { promptTokenCount: 1 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await new GeminiModelClient({ apiKey: "k-123", fallbackModel: "" }).call(REQ);
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(url).not.toContain("k-123");
+      expect((init.headers as Record<string, string>)["x-goog-api-key"]).toBe("k-123");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
-  it("falls back to fallbackModel when primary model returns HTTP 503 (without real network)", async () => {
+  it("returns the model's text untouched; parsing is the reviewer's job", async () => {
+    const text = 'Sure! ```json\n{"results":[]}\n```';
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(geminiResponse(text, "gemini-3.8-flash", {})),
+    );
+    try {
+      const reply = await new GeminiModelClient({ apiKey: "k", fallbackModel: "" }).call(REQ);
+      expect(reply.text).toBe(text);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("falls back to fallbackModel when primary model returns HTTP 503", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(new Response("busy", { status: 503 }))
       .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            responseId: "provider-req-xyz",
-            modelVersion: "gemini-3.6-flash",
-            candidates: [{ content: { parts: [{ text: '{"verdict":"pass","evidence":[]}' }] } }],
-            usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 20 },
-          }),
-          { status: 200 },
-        ),
+        geminiResponse('{"results":[]}', "gemini-3.6-flash", {
+          promptTokenCount: 100,
+          candidatesTokenCount: 20,
+        }),
       );
     vi.stubGlobal("fetch", fetchMock);
     try {
@@ -175,22 +177,16 @@ describe("Model Call Log and Cost Arithmetic", () => {
         model: "gemini-3.8-flash",
         fallbackModel: "gemini-3.6-flash",
       });
-      const out = await client.call({
-        statement: "Sort",
-        constraint: { id: "C2", text: "Merge sort" },
-        code: "int main(){}",
-      });
-      expect(out).toEqual({ verdict: "pass", evidence: [] });
+      const reply = await client.call(REQ);
+      expect(reply.model).toBe("gemini-3.6-flash");
       expect(fetchMock).toHaveBeenCalledTimes(2);
-      const entry = client.getCallLog()[0];
-      expect(entry?.requestId).toBe("provider-req-xyz");
-      expect(entry?.model).toBe("gemini-3.6-flash");
+      expect(client.getCallLog()[0]?.requestId).toBe("provider-gemini-3.6-flash");
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  it("falls back through multi-model chain when primary times out and second hits 429", async () => {
+  it("falls back through the chain when the primary hangs and the second hits 429", async () => {
     const fetchMock = vi
       .fn()
       .mockImplementationOnce(
@@ -204,17 +200,7 @@ describe("Model Call Log and Cost Arithmetic", () => {
           }),
       )
       .mockResolvedValueOnce(new Response("quota exceeded", { status: 429 }))
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            responseId: "provider-req-fallback-after-timeout",
-            modelVersion: "gemini-3-flash-preview",
-            candidates: [{ content: { parts: [{ text: '{"verdict":"pass","evidence":[]}' }] } }],
-            usageMetadata: { promptTokenCount: 90, candidatesTokenCount: 15 },
-          }),
-          { status: 200 },
-        ),
-      );
+      .mockResolvedValueOnce(geminiResponse('{"results":[]}', "gemini-3-flash-preview", {}));
     vi.stubGlobal("fetch", fetchMock);
     try {
       const client = new GeminiModelClient({
@@ -223,55 +209,116 @@ describe("Model Call Log and Cost Arithmetic", () => {
         fallbackModel: "gemini-3.6-flash,gemini-3-flash-preview",
         timeoutMs: 800,
       });
-      const out = await client.call({
-        statement: "Sort",
-        constraint: { id: "C2", text: "Merge sort" },
-        code: "int main(){}",
-      });
-      expect(out).toEqual({ verdict: "pass", evidence: [] });
+      const reply = await client.call(REQ);
+      expect(reply.model).toBe("gemini-3-flash-preview");
       expect(fetchMock).toHaveBeenCalledTimes(3);
-      const entry = client.getCallLog()[0];
-      expect(entry?.requestId).toBe("provider-req-fallback-after-timeout");
-      expect(entry?.model).toBe("gemini-3-flash-preview");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("rejects with a typed error when every model fails, and with no_key without a key", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("bad", { status: 400 })));
+    try {
+      const client = new GeminiModelClient({ apiKey: "k", fallbackModel: "" });
+      await expect(client.call(REQ)).rejects.toMatchObject({ kind: "http", status: 400 });
+      const noKey = new GeminiModelClient({ apiKey: "", fallbackModel: "" });
+      const prev = process.env.GEMINI_API_KEY;
+      delete process.env.GEMINI_API_KEY;
+      try {
+        await expect(noKey.call(REQ)).rejects.toBeInstanceOf(ModelCallError);
+      } finally {
+        if (prev !== undefined) process.env.GEMINI_API_KEY = prev;
+      }
     } finally {
       vi.unstubAllGlobals();
     }
   });
 });
 
-describe("Checker CLI — MODEL_OFF=1 & standalone dataset execution", () => {
-  it("writes valid JSONL using hard rules only and 0 model calls when MODEL_OFF=1", async () => {
-    const tmpOut = path.join(os.tmpdir(), `leetkob-pred-${Date.now()}.jsonl`);
-    const fakeClient = new OfflineFakeModelClient();
-    const callSpy = vi.spyOn(fakeClient, "call");
+describe("Checker CLI — standalone dataset execution", () => {
+  const evalDir = path.resolve(__dirname, "../../eval");
 
-    const prevOff = process.env.MODEL_OFF;
-    process.env.MODEL_OFF = "1";
+  it("with the model off: hard rules only, 0 model calls, one line per pair", async () => {
+    const tmpOut = path.join(os.tmpdir(), `leetkob-pred-${Date.now()}.jsonl`);
+    const fake = new FakeModelClient(() => "{}");
     try {
       const preds = await runChecker({
-        dataDir: path.resolve(__dirname, "../../eval"),
+        dataDir: evalDir,
         outputFile: tmpOut,
-        modelClient: fakeClient,
+        modelClient: fake,
+        modelOff: true,
       });
-
-      // Zero model calls when MODEL_OFF=1
-      expect(callSpy).not.toHaveBeenCalled();
+      expect(fake.calls).toHaveLength(0);
       expect(preds.length).toBe(102);
-
-      // Ban-list C1 in sort-merge/s04 catches violation cleanly
       const s04c1 = preds.find((p) => p.solution === "sort-merge/s04" && p.constraint === "C1");
       expect(s04c1?.verdict).toBe("violation");
       expect(s04c1?.evidence.length).toBeGreaterThan(0);
-
-      // Semantic C2 in sort-merge/s01 outputs unsure
       const s01c2 = preds.find((p) => p.solution === "sort-merge/s01" && p.constraint === "C2");
       expect(s01c2?.verdict).toBe("unsure");
-
       const written = await fs.readFile(tmpOut, "utf8");
       expect(written.trim().split("\n").length).toBe(102);
     } finally {
-      if (prevOff === undefined) delete process.env.MODEL_OFF;
-      else process.env.MODEL_OFF = prevOff;
+      await fs.rm(tmpOut, { force: true });
+    }
+  });
+
+  it("retries a submission whose model call failed, then uses the answer", async () => {
+    const tmpOut = path.join(os.tmpdir(), `leetkob-pred-r-${Date.now()}.jsonl`);
+    let n = 0;
+    const fake = new FakeModelClient((req) => {
+      n++;
+      if (n === 1) throw new ModelCallError("http", "HTTP 429", 429);
+      return JSON.stringify({
+        results: req.constraints.map((c) => ({ constraint: c.id, verdict: "pass", evidence: [] })),
+      });
+    });
+    try {
+      const preds = await runChecker({
+        dataDir: evalDir,
+        outputFile: tmpOut,
+        modelClient: fake,
+        retryDelaysMs: [0],
+      });
+      expect(fake.calls).toHaveLength(40); // 39 + the one retry
+      expect(preds.filter((p) => p.verdict === "unsure")).toHaveLength(0);
+    } finally {
+      await fs.rm(tmpOut, { force: true });
+    }
+  });
+
+  it("past its stop time it leaves the model out and still writes every pair", async () => {
+    const tmpOut = path.join(os.tmpdir(), `leetkob-pred-s-${Date.now()}.jsonl`);
+    const fake = new FakeModelClient(() => "{}");
+    try {
+      const preds = await runChecker({
+        dataDir: evalDir,
+        outputFile: tmpOut,
+        modelClient: fake,
+        stopModelAfterMs: 0,
+      });
+      expect(fake.calls).toHaveLength(0);
+      expect(preds).toHaveLength(102);
+    } finally {
+      await fs.rm(tmpOut, { force: true });
+    }
+  });
+
+  it("with a model: one call per solution that has a semantic constraint", async () => {
+    const tmpOut = path.join(os.tmpdir(), `leetkob-pred-m-${Date.now()}.jsonl`);
+    const fake = new FakeModelClient((req) =>
+      JSON.stringify({
+        results: req.constraints.map((c) => ({ constraint: c.id, verdict: "pass", evidence: [] })),
+      }),
+    );
+    try {
+      const preds = await runChecker({ dataDir: evalDir, outputFile: tmpOut, modelClient: fake });
+      // 47 solutions, minus the 8 of reverse-recursive whose constraints are both ban lists.
+      // dynamic-array's two semantic constraints share one call.
+      expect(fake.calls).toHaveLength(39);
+      expect(preds.length).toBe(102);
+      expect(fake.calls.every((c) => c.meta?.solution)).toBe(true);
+    } finally {
       await fs.rm(tmpOut, { force: true });
     }
   });

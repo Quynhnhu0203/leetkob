@@ -11,5 +11,9 @@ RUN npm run build && npm prune --omit=dev
 
 USER node
 
+# The held-out run reaches the model only through a proxy. Node's fetch honours HTTPS_PROXY /
+# HTTP_PROXY / NO_PROXY when this is set (Node >= 22.21). CI proves it with a fake proxy.
+ENV NODE_USE_ENV_PROXY=1
+
 ENTRYPOINT ["node", "dist/checker-cli.js"]
 CMD ["--data", "/data", "--output", "/out/predictions.jsonl"]

@@ -1,5 +1,6 @@
 import type { SubmissionQueue, SubmissionJob } from "./queue.js";
-import type { Store, ReviewItem, Lab, Constraint, LabTest } from "../store.js";
+import type { Store, Lab, Constraint, LabTest } from "../store.js";
+import type { ReviewVerdict } from "../reviewer/pipeline.js";
 import { judgeInSandbox, type JudgeResult, type TestCase } from "../sandbox/runner.js";
 
 export type JudgeFunction = (sourceCode: string, tests: TestCase[]) => Promise<JudgeResult>;
@@ -8,7 +9,7 @@ export type ConstraintReviewerFunction = (
   code: string,
   lab: Lab,
   constraints: Constraint[],
-) => Promise<Array<Omit<ReviewItem, "reviewed">>>;
+) => Promise<ReviewVerdict[]>;
 
 export interface WorkerOptions {
   queue: SubmissionQueue;
@@ -103,16 +104,21 @@ export class JudgeWorker {
       const judgeRes = await this.judgeFn(job.code, testCases);
 
       // 2. Constraint review (only for Accepted submissions)
-      let reviewVerdicts: Array<Omit<ReviewItem, "reviewed">> = [];
+      let reviewVerdicts: ReviewVerdict[] = [];
+      const constraints = await this.store.getConstraints(job.labId);
       if (judgeRes.verdict === "AC" && this.reviewerFn) {
-        const constraints = await this.store.getConstraints(job.labId);
         reviewVerdicts = await this.reviewerFn(job.code, lab, constraints);
       }
 
-      // 3. Atomically save judged status and verdicts
+      // 3. Atomically save judged status and verdicts.
+      // Guardrail 5: the deduction is the one the TA declared for the constraint, set last so
+      // nothing the checker returned (or the model said) can replace it.
+      const taDeduction = new Map(constraints.map((c) => [c.id, c.deduction]));
       const formattedVerdicts = reviewVerdicts.map((v) => ({
         ...v,
+        labId: lab.id,
         submissionId: sub.id,
+        deduction: taDeduction.get(v.constraintId) ?? 0,
       }));
 
       const saved = await this.store.setSubmissionJudged(

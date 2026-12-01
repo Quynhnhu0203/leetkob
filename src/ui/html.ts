@@ -409,7 +409,10 @@ ${CLIENT_HELPERS}
             '<div class="evidence-box">L' + escapeHtml(e.line) + ': ' + escapeHtml(e.text) + '</div>'
           ).join('');
         }
-        const reasonNote = item.unsureReason ? '<div><small>Reason: ' + escapeHtml(item.unsureReason) + '</small></div>' : '';
+        const reasonNote = item.unsureReason
+          ? '<div><small>Reason: ' + escapeHtml(item.unsureReason) +
+            (item.unsureDetail ? ' (' + escapeHtml(item.unsureDetail) + ')' : '') + '</small></div>'
+          : '';
 
         const actionHtml = item.reviewed
           ? '<span style="color:green;">&#10003; Confirmed</span>'

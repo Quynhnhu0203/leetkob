@@ -58,6 +58,8 @@ export interface ReviewItem {
   deduction: number;
   decidedBy: "hard_rule" | "model" | "ta";
   unsureReason?: UnsureReason | undefined;
+  /** Why the verdict is unsure, in words the TA reads. */
+  unsureDetail?: string | undefined;
   reviewed: boolean;
   reviewedBy?: number;
   reviewedAt?: string;
