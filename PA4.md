@@ -115,3 +115,10 @@ Each of the five §3 guardrails landed in its own commit in PR #20 with a fake-m
    - We stop it in three stages: deterministic hard rules first (0 model calls on ban lists), the 5 §3 guardrails second, and the **API-enforced Publish gate** last (`POST /v1/labs/{labId}/publish` refuses `409 reviews-pending` until every queued verdict is reviewed, and Publish is the only code path exposing deductions to students).
    - **Why at Publish and not on every verdict:** Requiring a TA to review 100% of `pass` verdicts in an 80-student lab equals **3–4 hours/week** of manual reading, which eliminates the product's time saving. Meanwhile, stopping at Publish catches **100% of deductions** (`violation`) and **100% of uncertainties** (`unsure`) before the single irreversible step where marks become visible.
    - **What the unsampled passes cost:** In an 80-student lab with ~15% violations (~12 violations, ~68 `pass` verdicts), the server samples `ceil(68 / 10) = 7` passes, leaving **~61 unsampled passes**. At our measured recall of **`94.6%–97.3%`** (a `2.7%–5.4%` false-negative rate on true violations), the expected cost of not reviewing those ~61 passes is roughly **0.3–0.6 uncaught violations per lab** (around 1 missed violation every 2–3 labs), while saving the TA **~2–3 hours/week** and still catching any systemic checker failure via the random 10% sample before Publish.
+
+---
+
+## 6. Red-team Report
+
+- Under the PA#4 rubric's Rules of Engagement (_"Attack only your target's deployment and its public repository"_), teams are only permitted to test the target assigned on Classroom.
+- As of `2026-12-02 12:57 +07:00`, no red-team target assignment for our team (`23120068-23120069-23120078`) has been posted on Classroom. Accordingly, we did not attack any unassigned deployment, and no report exists under `docs/red-team/`.
