@@ -285,3 +285,61 @@ describe("Hard Rules on dev set sort-merge solutions", () => {
     expect(lines).toContain(25);
   });
 });
+
+describe("Hard Rules — shadowed local variables and user types under using namespace std", () => {
+  const queueBanText =
+    "Do not use standard queue containers: `std::queue`, `std::deque`, `std::list`.";
+
+  it("Trap: ignores a local variable named queue when its type is user-defined", () => {
+    const code = `
+#include <iostream>
+#include <stack>
+using namespace std;
+
+class TwoStackQueue {
+public:
+    void enqueue(int x) {}
+};
+
+int main() {
+    TwoStackQueue queue;
+    queue.enqueue(1);
+    return 0;
+}
+`;
+    expect(checkHardRule(code, queueBanText).verdict).toBe("pass");
+  });
+
+  it("Trap: ignores a user-defined struct named queue under using namespace std", () => {
+    const code = `
+#include <iostream>
+using namespace std;
+
+struct queue {
+    int x;
+};
+
+int main() {
+    queue q;
+    return 0;
+}
+`;
+    expect(checkHardRule(code, queueBanText).verdict).toBe("pass");
+  });
+
+  it("Violation: still catches real deque<int> usage under using namespace std", () => {
+    const code = `
+#include <deque>
+using namespace std;
+
+int main() {
+    deque<int> d;
+    d.push_back(1);
+    return 0;
+}
+`;
+    const res = checkHardRule(code, queueBanText);
+    expect(res.verdict).toBe("violation");
+    expect(res.evidence?.[0]?.text).toContain("deque<int> d;");
+  });
+});

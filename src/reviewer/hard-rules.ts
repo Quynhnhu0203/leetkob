@@ -21,6 +21,46 @@ const NON_FUNCTION_KEYWORDS = new Set([
   "return",
   "sizeof",
 ]);
+const CPP_DECL_KEYWORDS = new Set([
+  "using",
+  "typedef",
+  "return",
+  "else",
+  "delete",
+  "new",
+  "throw",
+  "case",
+  "goto",
+  "namespace",
+  "do",
+  "if",
+  "while",
+  "for",
+  "switch",
+  "catch",
+  "public",
+  "private",
+  "protected",
+  "template",
+  "typename",
+  "friend",
+  "const",
+  "static",
+  "inline",
+  "constexpr",
+  "virtual",
+  "extern",
+  "struct",
+  "class",
+  "enum",
+  "operator",
+  "sizeof",
+  "alignof",
+  "decltype",
+  "co_await",
+  "co_return",
+  "co_yield",
+]);
 
 /**
  * Checks if a constraint text represents a ban-list constraint.
@@ -173,6 +213,7 @@ export function analyzeCppSource(sourceCode: string): {
   hasUsingNamespaceStd: boolean;
   importedStdSymbols: Map<string, string>;
   userDefinedFunctions: Set<string>;
+  userDefinedSymbols: Set<string>;
   macros: Map<string, { body: string; line: number; tokens: Token[] }>;
 } {
   const { cleanCode } = stripComments(sourceCode);
@@ -182,6 +223,7 @@ export function analyzeCppSource(sourceCode: string): {
   let hasUsingNamespaceStd = false;
   const importedStdSymbols = new Map<string, string>();
   const userDefinedFunctions = new Set<string>();
+  const userDefinedSymbols = new Set<string>();
   const macros = new Map<string, { body: string; line: number; tokens: Token[] }>();
 
   // Step 1: Detect using namespace std, using std::X declarations, and macros
@@ -209,6 +251,33 @@ export function analyzeCppSource(sourceCode: string): {
         line: lineNum,
         tokens: tokenizeLine(macroMatch[2], lineNum),
       });
+    }
+
+    if (/^\s*#/.test(line)) {
+      continue;
+    }
+
+    const typeDeclMatches = line.matchAll(
+      /\b(?:struct|class|enum(?:\s+class)?)\s+([A-Za-z_][A-Za-z0-9_]*)\b/g,
+    );
+    for (const tm of typeDeclMatches) {
+      if (tm[1]) userDefinedSymbols.add(tm[1]);
+    }
+
+    const varDeclMatches = line.matchAll(
+      /(?:^|[;{},(])\s*(?:(?:const|static|constexpr|mutable|volatile|unsigned|signed|long|short)\s+)*([A-Za-z_][A-Za-z0-9_:]*(?:\s*<[^;{}<>]*>)?)\s*[*&]*\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?=[;=({,)])/g,
+    );
+    for (const vm of varDeclMatches) {
+      const typeHead = (vm[1] ?? "").split(/[:<\s]/)[0] ?? "";
+      const varName = vm[2] ?? "";
+      if (
+        typeHead &&
+        varName &&
+        !CPP_DECL_KEYWORDS.has(typeHead) &&
+        !CPP_DECL_KEYWORDS.has(varName)
+      ) {
+        userDefinedSymbols.add(varName);
+      }
     }
   }
 
@@ -251,6 +320,7 @@ export function analyzeCppSource(sourceCode: string): {
     hasUsingNamespaceStd,
     importedStdSymbols,
     userDefinedFunctions,
+    userDefinedSymbols,
     macros,
   };
 }
@@ -261,6 +331,7 @@ function tokenMatchesBanned(
   hasUsingNamespaceStd: boolean,
   importedStdSymbols: Map<string, string>,
   userDefinedFunctions: Set<string>,
+  userDefinedSymbols: Set<string>,
 ): boolean {
   const isLoopKeyword = LOOP_KEYWORDS.has(banned);
   const parts = banned.split("::");
@@ -293,8 +364,8 @@ function tokenMatchesBanned(
     return true;
   }
 
-  // Student-defined global function with the same name does not call the library function
-  if (userDefinedFunctions.has(unqualifiedBanned)) {
+  // Student-defined global function or local variable/type with the same name does not call the library symbol
+  if (userDefinedFunctions.has(unqualifiedBanned) || userDefinedSymbols.has(unqualifiedBanned)) {
     return false;
   }
 
@@ -322,8 +393,14 @@ export function checkHardRule(sourceCode: string, constraintText: string): HardR
   }
 
   const { sourceLines } = stripComments(sourceCode);
-  const { tokens, hasUsingNamespaceStd, importedStdSymbols, userDefinedFunctions, macros } =
-    analyzeCppSource(sourceCode);
+  const {
+    tokens,
+    hasUsingNamespaceStd,
+    importedStdSymbols,
+    userDefinedFunctions,
+    userDefinedSymbols,
+    macros,
+  } = analyzeCppSource(sourceCode);
 
   const evidenceMap = new Map<number, string>();
 
@@ -337,6 +414,7 @@ export function checkHardRule(sourceCode: string, constraintText: string): HardR
           hasUsingNamespaceStd,
           importedStdSymbols,
           userDefinedFunctions,
+          userDefinedSymbols,
         ),
       );
       if (macroUsesBanned) {
@@ -360,6 +438,7 @@ export function checkHardRule(sourceCode: string, constraintText: string): HardR
           hasUsingNamespaceStd,
           importedStdSymbols,
           userDefinedFunctions,
+          userDefinedSymbols,
         )
       ) {
         evidenceMap.set(tok.line, sourceLines[tok.line - 1] ?? "");
