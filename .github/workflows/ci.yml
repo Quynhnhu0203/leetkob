@@ -137,12 +137,12 @@ jobs:
           LLM_COST_CAP_USD_PER_LAB: "5"
           LLM_DELAY_MS: "4500"
         run: |
-          npx tsx src/checker-cli.ts --data eval --output "$RUNNER_TEMP/eval-predictions.jsonl" --log "$RUNNER_TEMP/eval-call-log.jsonl"
           npx tsx src/checker-cli.ts --data eval-own --output "$RUNNER_TEMP/eval-own-predictions.jsonl" --log "$RUNNER_TEMP/eval-own-call-log.jsonl"
+          npx tsx src/checker-cli.ts --data eval --output "$RUNNER_TEMP/eval-predictions.jsonl" --log "$RUNNER_TEMP/eval-call-log.jsonl"
       - name: Score dev set and own cases with eval.mjs (exit != 0 fails)
         run: |
-          node eval/eval.mjs --data eval --predictions "$RUNNER_TEMP/eval-predictions.jsonl"
           node eval/eval.mjs --data eval-own --predictions "$RUNNER_TEMP/eval-own-predictions.jsonl"
+          node eval/eval.mjs --data eval --predictions "$RUNNER_TEMP/eval-predictions.jsonl"
       - name: Report CI run call count, tokens, and cost
         if: always()
         run: |
