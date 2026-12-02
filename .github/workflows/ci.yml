@@ -135,7 +135,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           LLM_COST_CAP_USD_PER_LAB: "5"
-          LLM_DELAY_MS: "1500"
+          LLM_DELAY_MS: "4500"
         run: |
           npx tsx src/checker-cli.ts --data eval --output "$RUNNER_TEMP/eval-predictions.jsonl" --log "$RUNNER_TEMP/eval-call-log.jsonl"
           npx tsx src/checker-cli.ts --data eval-own --output "$RUNNER_TEMP/eval-own-predictions.jsonl" --log "$RUNNER_TEMP/eval-own-call-log.jsonl"
