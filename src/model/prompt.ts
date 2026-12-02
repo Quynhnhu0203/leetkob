@@ -31,9 +31,10 @@ ${numberedCode}
 \`\`\`
 
 ### How to judge
-- Judge each constraint listed above independently. Violating a separate ban-list or another
-  constraint (such as calling a library helper) does not violate this constraint if the code still
-  satisfies what this constraint asks for.
+- Judge each constraint listed above independently. Ban-list constraints (such as forbidden
+  library functions) are checked separately: calling a standard library algorithm that mutates
+  a container in place does NOT violate an in-place / no-second-buffer constraint, and calling
+  a forbidden helper does not violate another constraint whose own requirement is still met.
 - Judge what the code actually executes: the algorithm, the control flow, the data structures and
   the memory it uses. A function or variable name proves nothing; a function called mergeSort
   that swaps neighbours is a bubble sort.
