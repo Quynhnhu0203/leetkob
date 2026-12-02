@@ -113,6 +113,62 @@ jobs:
               || { echo "::error::$set: model-off run has wrongful deductions"; exit 1; }
           done
 
+  # PA#4 Criterion 1: run the checker inside CI with the real model on both the published dev set
+  # and our own cases, then score with eval.mjs. Any exit code other than 0 fails the job.
+  eval-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci
+      - name: Require GEMINI_API_KEY (fork PRs do not receive repository secrets)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::error::GEMINI_API_KEY secret is not available. Pull requests from forks do not receive repository secrets; a maintainer must review and run from a repository branch."
+            exit 1
+          fi
+      - name: Run checker with real model on dev set and own cases
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LLM_COST_CAP_USD_PER_LAB: "5"
+          LLM_DELAY_MS: "1500"
+        run: |
+          npx tsx src/checker-cli.ts --data eval --output "$RUNNER_TEMP/eval-predictions.jsonl" --log "$RUNNER_TEMP/eval-call-log.jsonl"
+          npx tsx src/checker-cli.ts --data eval-own --output "$RUNNER_TEMP/eval-own-predictions.jsonl" --log "$RUNNER_TEMP/eval-own-call-log.jsonl"
+      - name: Score dev set and own cases with eval.mjs (exit != 0 fails)
+        run: |
+          node eval/eval.mjs --data eval --predictions "$RUNNER_TEMP/eval-predictions.jsonl"
+          node eval/eval.mjs --data eval-own --predictions "$RUNNER_TEMP/eval-own-predictions.jsonl"
+      - name: Report CI run call count, tokens, and cost
+        if: always()
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const files = [
+              process.env.RUNNER_TEMP + "/eval-call-log.jsonl",
+              process.env.RUNNER_TEMP + "/eval-own-call-log.jsonl",
+            ];
+            let calls = 0, prompt = 0, candidates = 0, thoughts = 0, total = 0, cost = 0;
+            for (const f of files) {
+              if (!fs.existsSync(f)) continue;
+              for (const line of fs.readFileSync(f, "utf8").split("\n")) {
+                if (!line.trim()) continue;
+                const e = JSON.parse(line);
+                calls++;
+                prompt += e.promptTokens || 0;
+                candidates += e.candidatesTokens || 0;
+                thoughts += e.thoughtsTokens || 0;
+                total += e.totalTokens || 0;
+                cost += e.costUsd || 0;
+              }
+            }
+            console.log(`CI eval-gate summary: ${calls} calls, ${prompt} prompt + ${candidates} candidates + ${thoughts} thoughts = ${total} tokens, total cost $${cost.toFixed(6)}`);
+          '
+
   secrets:
     runs-on: ubuntu-latest
     steps:
