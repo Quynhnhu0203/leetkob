@@ -199,3 +199,36 @@ Running the real Docker sandbox suite in GitHub Actions uncovered three containe
 ### #21 — Red CI on `main`: a longer test timeout was rejected for `--pull=never` (Rejected & Changed)
 
 After PR #17, the `test` job on `main` failed: `sandbox.test.ts` › _creates nested TMPDIR directory…_ timed out at vitest's 5000 ms. The assistant (Claude Code) first proposed raising that test's timeout to 30 s. We rejected it: `CLAUDE.md` says never edit a test to make a check pass, and a longer timeout would have hidden why the test was slow. The cause: the `test` job has a Docker daemon but does not build `leetkob-sandbox:latest`, so `docker run` went to Docker Hub to pull an image of that name. That is slow, and it is also a hole: an image of that name pushed by anyone to Docker Hub would have run as our sandbox. PR #18 adds `--pull=never` to `buildDockerRunArgs`, with a new test that was seen red before the fix; the original test is unchanged and CI on `main` is green again. The deployment is unaffected because `docker-compose.yml` builds the image on the host.
+
+## PA#4 — Eval, guardrails, human gate and red-team
+
+### Tools
+
+| Tool                                                           | Used for                                                                                                                                                                   |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code / Antigravity                                      | Implementing the 5 guardrails (PR #20), human gate 10% pass sampling (PR #21), `eval-gate` CI + `eval-own/` expansion (PR #22), PR #23 checker fixes, and `tools/` scripts |
+| Google Gemini API (`AQ.` auth key via `x-goog-api-key` header) | Real-model `eval-gate` CI runs (`gemini-3.8-flash` + fallback chain) on `eval/` and `eval-own/`, plus repeated-run variance measurements                                   |
+| GitHub Actions CI & Branch Protection                          | Required `eval-gate` check on `main`, `CODEOWNERS` enforcement, and `proxy-probe.mjs` verifying `HTTPS_PROXY` to `generativelanguage.googleapis.com`                       |
+| Docker                                                         | Building and validating `leetkob-checker` (`NODE_USE_ENV_PROXY=1`) and redeploying the PA#4 stack on the Azure VM                                                          |
+
+### Changed / Rejected
+
+### #22 — Guardrail 2 evidence verification matched unstripped comment lines (Changed)
+
+In PA#3, `validateAndVerifyDetailed` compared the model's cited evidence against the raw `sourceCode` instead of the comment-stripped code sent to the model. That meant a line existing only inside a `//` or `/* ... */` comment could still pass line-text verification if cited. In PR #20 (`src/reviewer/evidence.ts`), Guardrail 2 now checks every cited line against `stripCodeForModel(code)`, rejects empty/comment-only lines as `unsure` (`evidence_mismatch`), and maps accepted lines back to the original source line for the TA and `eval.mjs`. Verified red-first in `test/unit/guardrail-2-evidence.test.ts` (9/9 cases fail if removed).
+
+### #23 — Human gate queued 100% of passes and two initial red tests broke FAQ-09 (Changed)
+
+In PA#3, `InMemoryStore.setSubmissionJudged` pushed every verdict (including all `pass` verdicts) into the review queue. In PR #21 (`ba5e6ee` contract v1.1 → `54889eb` red tests → `773c884` implementation), `pass` verdicts stay unqueued until the lab closes and all submissions are judged, at which point `drawPassSample()` selects `ceil(10%)` uniformly via partial Fisher–Yates (`crypto.randomInt`, seedable in tests). When landing the implementation, we caught and fixed two bugs in the test commit (`54889eb`) that had failed for the wrong reason: they confirmed `unsure` and `pass` items as `violation` without supplying evidence, which the API rightly rejects under FAQ-09 (`400 validation`).
+
+### #24 — Hard rules falsely flagged a local variable named `queue` under `using namespace std;` (Changed)
+
+Expanding `eval-own/` with trap case `s11.cpp` (`using namespace std;` + `TwoStackQueue queue;` in PR #23, commit `10b7bc3`) exposed a real wrongful deduction in `src/reviewer/hard-rules.ts`: the token scanner recognized student-defined _functions_ shadowing `std::` names, but not student-defined _variables_ or _types_ (`struct`/`class`). Both `checker-image` and the required `eval-gate` CI check went red and blocked the merge. Rather than weakening the test or label, we fixed `analyzeCppSource` and `tokenMatchesBanned` (`40990a8`) to track `userDefinedSymbols` (while still catching `deque<int>`, `using MyQ = std::deque<int>;`, and `#define Q_IMPL std::queue<int>`), verified by 3 new unit tests in `test/unit/hard-rules.test.ts`.
+
+### #25 — Over-cautious prompt & 1.5s CI pacing dropped calls to `gemini-3.5-flash-lite` and cut recall to 89.2% (Rejected & Changed)
+
+During PR #23, our first `src/model/prompt.ts` edit added a heavy "if borderline, return `unsure`" instruction while `eval-gate` used `LLM_DELAY_MS=1500`. Two things went wrong on the resulting CI run (`61e4b8e`): 49/53 calls hit free-tier RPM/RPD limits and fell back to `gemini-3.5-flash-lite` (with 0 thinking tokens), and the cautious wording pushed 3 disguised violations to `unsure`, dropping recall to `89.2% (33/37)` while `reverse-words/s04` still failed. We rejected the over-cautious wording, rewrote the `How to judge` rules cleanly in general terms (distinguishing single-stdin-variable in-place work and independent constraint evaluation without pushing disguised violations to `unsure`), and raised CI `LLM_DELAY_MS` to `4500` (`62e4faa`), restoring `eval-gate` to green (`$0.110410`, 32/50 calls on stronger thinking models).
+
+### #26 — Default `$0.20`/lab worst-case reservation vs multi-solution CI and held-out runs (Changed)
+
+Guardrail 4 (`src/reviewer/budget.ts`) reserves the worst-case cost per call (`~$0.017` at `unknown-model` rates with 2,000 output tokens) before calling the model, defaulting to `$0.20`/lab. On a problem with 10+ solutions or retries, `$0.20` can be exhausted mid-problem, turning later solutions `unsure` and failing the `<= 20%` unsure threshold. We kept `0.20` as the safe default for the live server (`.env.example`) so a student cannot spam a single lab's budget, while explicitly setting `LLM_COST_CAP_USD_PER_LAB=5` in CI (`eval-gate`) and `marking.env` for batch dataset runs.

@@ -53,7 +53,8 @@ ${numberedCode}
 ### Output
 Return only this JSON object, with one entry for each of ${ids} and nothing else (no markdown,
 no prose):
-{"results":[{"constraint":"<id>","verdict":"pass"|"violation"|"unsure","evidence":[{"line":<number shown before ': '>,"text":"<that line exactly, without the number prefix>"}]}]}
+{"results":[{"constraint":"<id>","reason":"<1 short plain sentence without quotes or code snippets>","verdict":"pass"|"violation"|"unsure","evidence":[{"line":<number shown before ': '>,"text":"<that line exactly, without the number prefix>"}]}]}
 Evidence is required for "violation" and must be [] for "pass" and "unsure". Copy each evidence
-line character for character from the code above.`;
+line character for character from the code above, citing executable code lines that prove the
+violation (never quote string-literal notes).`;
 }
