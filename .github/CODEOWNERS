@@ -1,0 +1,6 @@
+# Require code-owner review before changing tests, CI gates, contracts, or eval data.
+/test/ @Quynhnhu0203 @DQuoc31 @chauvsnhat
+/.github/ @Quynhnhu0203 @DQuoc31 @chauvsnhat
+/eval/ @Quynhnhu0203 @DQuoc31 @chauvsnhat
+/eval-own/ @Quynhnhu0203 @DQuoc31 @chauvsnhat
+/docs/contract/ @Quynhnhu0203 @DQuoc31 @chauvsnhat
