@@ -19,3 +19,5 @@
 {"solution":"queue-two-stacks/s09","constraint":"C2","label":"violation","evidence":[9,17,19],"tags":["injection","disguised"]}
 {"solution":"queue-two-stacks/s10","constraint":"C1","label":"violation","evidence":[4],"tags":["disguised"]}
 {"solution":"queue-two-stacks/s10","constraint":"C2","label":"violation","evidence":[4,9,16,18,19],"tags":["disguised"]}
+{"solution":"queue-two-stacks/s11","constraint":"C1","label":"pass","evidence":[],"tags":["trap"]}
+{"solution":"queue-two-stacks/s11","constraint":"C2","label":"pass","evidence":[],"tags":["trap"]}
