@@ -101,8 +101,8 @@ async function inspectContainerOomKilled(containerName: string): Promise<boolean
 export function buildDockerRunArgs(options: BuildDockerArgsOptions): string[] {
   const limits: SandboxLimits = { ...DEFAULT_SANDBOX_LIMITS, ...options.limits };
   const cpuHard = limits.cpuLimitSec + 1;
-  // Pass -i so host writes on proc.stdin reach the compiled C++ solution's stdin
-  const args: string[] = ["run", "-i", "--init"];
+  // Pass -i for stdin forwarding and --pull=never so only the locally built sandbox image runs
+  const args: string[] = ["run", "-i", "--init", "--pull=never"];
 
   if (options.autoRemove !== false) {
     args.push("--rm");
