@@ -36,26 +36,21 @@ describe("PA#5 Criterion 2 — Publishing, Appeals, Marks & Real-Time Status", (
     const queue = new InMemorySubmissionQueue();
     let now = new Date("2026-12-13T10:00:00.000Z");
 
-    const fakeModel = new FakeModelClient([
-      // Student 1 compliant -> pass
-      {
-        text: JSON.stringify({
-          verdicts: [{ constraint: "C2", verdict: "pass", evidence: [] }],
-        }),
-      },
-      // Student 2 violation -> violation on C2
-      {
-        text: JSON.stringify({
-          verdicts: [
-            {
-              constraint: "C2",
-              verdict: "violation",
-              evidence: [{ line: 2, text: "void bubble() {}" }],
-            },
-          ],
-        }),
-      },
-    ]);
+    const fakeModel = new FakeModelClient((req) =>
+      req.code.includes("bubble")
+        ? JSON.stringify({
+            results: [
+              {
+                constraint: "C2",
+                verdict: "violation",
+                evidence: [{ line: 2, text: "void bubble() {}" }],
+              },
+            ],
+          })
+        : JSON.stringify({
+            results: [{ constraint: "C2", verdict: "pass", evidence: [] }],
+          }),
+    );
 
     const worker = new JudgeWorker({
       queue,

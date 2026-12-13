@@ -87,6 +87,8 @@ export class JudgeWorker {
         return { job, judged: false };
       }
 
+      await this.store.setSubmissionJudging(sub.id);
+
       const lab = await this.store.lab(job.labId);
       if (!lab) {
         await this.queue.markCompleted(job.id);

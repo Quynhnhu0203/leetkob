@@ -3,6 +3,7 @@ import { sendProblem } from "./problems.js";
 import { registerPublish } from "./routes/publish.js";
 import { registerLabRoutes } from "./routes/labs.js";
 import { registerSubmissionRoutes } from "./routes/submissions.js";
+import { registerAppealRoutes } from "./routes/appeals.js";
 import { InMemorySubmissionQueue, type SubmissionQueue } from "./queue/queue.js";
 import { renderAppHtml } from "./ui/html.js";
 import type { Store } from "./store.js";
@@ -36,6 +37,7 @@ export function buildApp({
   registerPublish(app, store, now);
   registerLabRoutes(app, store, now);
   registerSubmissionRoutes(app, store, activeQueue, now);
+  registerAppealRoutes(app, store, now);
 
   app.setNotFoundHandler((_req, reply) => sendProblem(reply, "not-found", "No such resource."));
 

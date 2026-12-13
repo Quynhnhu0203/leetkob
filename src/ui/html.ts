@@ -1,6 +1,13 @@
 import { CLIENT_HELPERS } from "./client-helpers.js";
 
-export function renderAppHtml(): string {
+export interface AppVersionInfo {
+  commit: string;
+  tag?: string | undefined;
+}
+
+export function renderAppHtml(version: AppVersionInfo = { commit: "dev" }): string {
+  const safeCommit = version.commit.replace(/[^a-zA-Z0-9._-]/g, "");
+  const safeTag = (version.tag ?? "pa5").replace(/[^a-zA-Z0-9._-]/g, "");
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -27,8 +34,8 @@ export function renderAppHtml(): string {
   <header>
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1rem;">
       <div>
-        <h2>LeeTKOB · PA#3 Prototype</h2>
-        <p><small>Constraint Review: Hard Rules first · Real LLM · TA Review Queue · Isolated Sandbox</small></p>
+        <h2>LeeTKOB · PA#5</h2>
+        <p><small>Constraint Review: Hard Rules · Real LLM · Human Gate · Appeals · Real-Time SSE · <a href="/ops">Observability (/ops)</a></small></p>
       </div>
       <div style="display:flex; gap:1rem; align-items:center;">
         <div>
@@ -102,6 +109,14 @@ export function renderAppHtml(): string {
       <div id="reviewQueueContainer">
         <p><em>Loading review queue...</em></p>
       </div>
+
+      <hr />
+
+      <h4>TA Appeals Queue (<a href="https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-13" target="_blank" rel="noopener">FAQ-13</a> / <a href="https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-14" target="_blank" rel="noopener">FAQ-14</a>)</h4>
+      <p><small>Accepting an appeal removes that deduction and updates the published mark immediately with an audit record. TAs may also reopen a rejected appeal with a reason (<a href="https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-12" target="_blank" rel="noopener">FAQ-12</a>).</small></p>
+      <div id="appealsQueueContainer">
+        <p><em>Loading appeals...</em></p>
+      </div>
     </div>
 
     <!-- STUDENT SECTION -->
@@ -124,8 +139,18 @@ export function renderAppHtml(): string {
       <button onclick="submitStudentCode()" class="primary">Submit Code to Queue</button>
 
       <div id="submissionResult" style="margin-top:1rem;"></div>
+
+      <hr />
+      <h4>My Submissions, Published Marks &amp; Appeals (<a href="https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-11" target="_blank" rel="noopener">FAQ-11</a> / <a href="https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-13" target="_blank" rel="noopener">FAQ-13</a>)</h4>
+      <div id="studentSubmissionsContainer">
+        <p><em>No submissions yet.</em></p>
+      </div>
     </div>
   </main>
+
+  <footer style="margin-top:2rem; border-top:1px solid var(--pico-muted-border-color); padding-top:0.75rem; font-size:0.85rem; color:var(--pico-muted-color);">
+    LeeTKOB · Release <code>${safeTag}</code> · Commit <code id="appVersionCommit">${safeCommit}</code> · <a href="/v1/version">/v1/version</a> · <a href="/ops">/ops</a>
+  </footer>
 
   <script>
 ${CLIENT_HELPERS}
@@ -189,8 +214,10 @@ ${CLIENT_HELPERS}
       const isTa = activeToken.startsWith('tok-ta') || activeToken === 'tok-admin';
       if (isTa) {
         await fetchReviewQueue();
+        await fetchAppealsQueue();
       } else {
         await loadSelectedLabDetails();
+        await fetchMySubmissions();
       }
     }
 
@@ -206,9 +233,11 @@ ${CLIENT_HELPERS}
         document.getElementById('taClassLabel').innerText = demoClass ? 'Class ' + demoClass : 'all classes';
         document.getElementById('labClassId').value = demoClass ? String(demoClass) : '';
         await fetchReviewQueue();
+        await fetchAppealsQueue();
       } else {
         document.getElementById('studentUserLabel').innerText = activeToken === 'tok-stu1' ? 'stu1' : 'stu2';
         await loadSelectedLabDetails();
+        await fetchMySubmissions();
       }
     }
 
@@ -321,6 +350,56 @@ ${CLIENT_HELPERS}
     });
     document.getElementById('labClosesAt').value = defaultClosesAt();
 
+    function renderLiveSubmissionStatus(resultEl, sub) {
+      if (sub.status === 'judged') {
+        const badge = testVerdictBadge(sub.testVerdict);
+        resultEl.innerHTML =
+          '<div>' +
+            '<h4>Submission #' + escapeHtml(sub.id) + ' Judged!</h4>' +
+            '<p>Status: <span class="badge badge-pass">' + escapeHtml(sub.status) + '</span> | Test Verdict: <span class="badge ' + badge.cls + '">' + escapeHtml(badge.label) + '</span></p>' +
+            '<p><small><em>Notice (<a href="https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-08" target="_blank" rel="noopener">FAQ-08</a>): Constraint review verdicts remain hidden until the TA publishes marks.</em></small></p>' +
+          '</div>';
+      } else {
+        const badgeCls = sub.status === 'judging' ? 'badge-ac' : 'badge-unsure';
+        resultEl.innerHTML =
+          '<p>Submission #' + escapeHtml(sub.id) + ' status: <strong class="badge ' + badgeCls + '">' + escapeHtml(sub.status) + '</strong> (live stream via SSE...)</p>';
+      }
+    }
+
+    async function streamSubmissionStatus(subId, resultEl) {
+      try {
+        const res = await fetch('/v1/submissions/' + encodeURIComponent(subId) + '/events', {
+          headers: { 'Authorization': 'Bearer ' + activeToken, 'Accept': 'text/event-stream' }
+        });
+        if (!res.ok || !res.body) throw new Error('SSE unavailable');
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let finished = false;
+        while (!finished) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          buffer += decoder.decode(chunk.value, { stream: true });
+          const frames = buffer.split('\\n\\n');
+          buffer = frames.pop() || '';
+          for (const frame of frames) {
+            const dataLine = frame.split('\\n').find(l => l.startsWith('data: '));
+            if (!dataLine) continue;
+            const payload = JSON.parse(dataLine.slice(6));
+            renderLiveSubmissionStatus(resultEl, payload);
+            if (payload.status === 'judged') {
+              finished = true;
+              await fetchMySubmissions();
+              break;
+            }
+          }
+        }
+        return finished;
+      } catch (err) {
+        return false;
+      }
+    }
+
     async function submitStudentCode() {
       const code = document.getElementById('codeEditor').value;
       if (!code) { alert('Please enter code'); return; }
@@ -343,10 +422,13 @@ ${CLIENT_HELPERS}
       }
 
       const subId = data.id;
-      resultEl.innerHTML =
-        '<p>Submission #' + escapeHtml(subId) + ' status: <strong class="badge badge-unsure">queued</strong> (waiting for worker judge...)</p>';
+      renderLiveSubmissionStatus(resultEl, { id: subId, status: data.status || 'queued' });
+      await fetchMySubmissions();
 
-      // Poll until judged, an error, or the time limit; never poll forever.
+      // Primary path: real-time SSE (no reload). Fallback to polling only if stream drops early.
+      const sseDone = await streamSubmissionStatus(subId, resultEl);
+      if (sseDone) return;
+
       let attempts = 0;
       const interval = setInterval(async () => {
         attempts++;
@@ -360,15 +442,10 @@ ${CLIENT_HELPERS}
           });
           if (!sRes.ok) return fail('could not read status (HTTP ' + sRes.status + ').');
           const sub = await sRes.json();
+          renderLiveSubmissionStatus(resultEl, sub);
           if (sub.status === 'judged') {
             clearInterval(interval);
-            const badge = testVerdictBadge(sub.testVerdict);
-            resultEl.innerHTML =
-              '<div>' +
-                '<h4>Submission #' + escapeHtml(sub.id) + ' Judged!</h4>' +
-                '<p>Status: <span class="badge badge-pass">' + escapeHtml(sub.status) + '</span> | Test Verdict: <span class="badge ' + badge.cls + '">' + escapeHtml(badge.label) + '</span></p>' +
-                '<p><small><em>Notice (<a href="https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-08" target="_blank" rel="noopener">FAQ-08</a>): Constraint review verdicts remain hidden until the TA publishes marks.</em></small></p>' +
-              '</div>';
+            await fetchMySubmissions();
           } else if (attempts >= POLL_MAX_ATTEMPTS) {
             fail('still not judged after 2 minutes. Ask your TA to check the judge worker.');
           }
@@ -376,6 +453,155 @@ ${CLIENT_HELPERS}
           fail('network error while checking status.');
         }
       }, POLL_INTERVAL_MS);
+    }
+
+    async function fetchMySubmissions() {
+      const el = document.getElementById('studentSubmissionsContainer');
+      if (currentLabId === null) {
+        el.innerHTML = '<p><em>Select a lab to view your submissions.</em></p>';
+        return;
+      }
+      const res = await fetch('/v1/labs/' + currentLabId + '/my-submissions', {
+        headers: { 'Authorization': 'Bearer ' + activeToken }
+      });
+      if (!res.ok) {
+        el.innerHTML = '<p><em>Unable to load submissions.</em></p>';
+        return;
+      }
+      const data = await res.json();
+      const subs = data.submissions || [];
+      if (subs.length === 0) {
+        el.innerHTML = '<p><em>No submissions in Lab #' + escapeHtml(currentLabId) + ' yet.</em></p>';
+        return;
+      }
+      let html = '';
+      for (const s of subs) {
+        const badge = testVerdictBadge(s.testVerdict);
+        html += '<article><h5>Submission #' + escapeHtml(s.id) + ' — <span class="badge ' + (s.status === 'judged' ? 'badge-pass' : 'badge-unsure') + '">' + escapeHtml(s.status) + '</span>';
+        if (s.testVerdict) html += ' <span class="badge ' + badge.cls + '">' + escapeHtml(badge.label) + '</span>';
+        html += '</h5>';
+        if (!s.published) {
+          html += '<p><small>Marks not published yet (FAQ-08). Appeals open after Publish.</small></p>';
+        } else if (s.review) {
+          html += '<p><strong>Published Mark: ' + escapeHtml(s.review.mark) + ' / ' + escapeHtml(s.review.maxMark) + '</strong> (Total deduction: -' + escapeHtml(s.review.totalDeduction) + ' pts)</p>';
+          const appealByConstraint = {};
+          for (const a of (s.appeals || [])) appealByConstraint[a.constraintId] = a;
+          html += '<ul>';
+          for (const c of (s.review.constraints || [])) {
+            const ap = appealByConstraint[c.constraintId];
+            html += '<li><strong>' + escapeHtml(c.constraintId) + '</strong>: <span class="badge ' + (c.verdict === 'pass' ? 'badge-pass' : 'badge-violation') + '">' + escapeHtml(c.verdict) + '</span>';
+            if (c.deduction > 0) html += ' (-' + escapeHtml(c.deduction) + ' pts)';
+            for (const ev of (c.evidence || [])) {
+              html += '<div class="evidence-box">L' + escapeHtml(ev.line) + ': ' + escapeHtml(ev.text) + '</div>';
+            }
+            if (ap) {
+              const aCls = ap.status === 'accepted' ? 'badge-pass' : (ap.status === 'rejected' ? 'badge-violation' : 'badge-unsure');
+              html += '<div>Appeal #' + escapeHtml(ap.id) + ': <span class="badge ' + aCls + '">' + escapeHtml(ap.status) + '</span>';
+              if (ap.decisionReason) html += ' — TA reason: <em>' + escapeHtml(ap.decisionReason) + '</em>';
+              html += '</div>';
+            } else if (c.verdict === 'violation') {
+              html += ' <button class="outline student-appeal-btn" data-sub="' + escapeHtml(s.id) + '" data-cid="' + escapeHtml(c.constraintId) + '" style="padding:3px 8px; font-size:0.8rem;">Appeal Deduction</button>';
+            }
+            html += '</li>';
+          }
+          html += '</ul>';
+        }
+        html += '</article>';
+      }
+      el.innerHTML = html;
+      el.querySelectorAll('.student-appeal-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          submitAppeal(btn.getAttribute('data-sub'), btn.getAttribute('data-cid'));
+        });
+      });
+    }
+
+    async function submitAppeal(subId, constraintId) {
+      const reason = prompt('Explain why you did not violate ' + constraintId + ' (FAQ-13):');
+      if (!reason || !reason.trim()) return;
+      const res = await fetch('/v1/submissions/' + encodeURIComponent(subId) + '/appeals', {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + activeToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ constraintId, reason: reason.trim() })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert('Appeal refused: ' + (data.detail || data.title || res.status));
+        return;
+      }
+      await fetchMySubmissions();
+    }
+
+    async function fetchAppealsQueue() {
+      const el = document.getElementById('appealsQueueContainer');
+      if (currentLabId === null) {
+        el.innerHTML = '<p><em>No lab selected.</em></p>';
+        return;
+      }
+      const res = await fetch('/v1/labs/' + currentLabId + '/appeals', {
+        headers: { 'Authorization': 'Bearer ' + activeToken }
+      });
+      if (!res.ok) {
+        el.innerHTML = '<p style="color:red;">Unable to load appeals (Status ' + escapeHtml(res.status) + ').</p>';
+        return;
+      }
+      const data = await res.json();
+      const appeals = data.appeals || [];
+      if (appeals.length === 0) {
+        el.innerHTML = '<p><em>No appeals submitted for Lab #' + escapeHtml(currentLabId) + '.</em></p>';
+        return;
+      }
+      let html = '<table role="grid"><thead><tr>' +
+        '<th>Appeal</th><th>Sub / Constraint</th><th>Student Reason</th><th>Status &amp; Audit History</th><th>Action</th>' +
+        '</tr></thead><tbody>';
+      for (const ap of appeals) {
+        const aCls = ap.status === 'accepted' ? 'badge-pass' : (ap.status === 'rejected' ? 'badge-violation' : 'badge-unsure');
+        const histHtml = (ap.history || []).map(h =>
+          '<div><small>[' + escapeHtml(h.decidedAt) + '] TA #' + escapeHtml(h.decidedBy) + ': <strong>' + escapeHtml(h.decision) + '</strong> (' + escapeHtml(h.previousMark) + ' &rarr; ' + escapeHtml(h.newMark) + ') — ' + escapeHtml(h.reason) + '</small></div>'
+        ).join('');
+        let actions = '';
+        if (ap.status === 'pending') {
+          actions =
+            '<button class="outline appeal-decide-btn" data-id="' + escapeHtml(ap.id) + '" data-decision="accepted" style="padding:4px 8px; font-size:0.8rem;">Accept</button> ' +
+            '<button class="outline secondary appeal-decide-btn" data-id="' + escapeHtml(ap.id) + '" data-decision="rejected" style="padding:4px 8px; font-size:0.8rem;">Reject</button>';
+        } else if (ap.status === 'rejected') {
+          actions =
+            '<button class="outline appeal-decide-btn" data-id="' + escapeHtml(ap.id) + '" data-decision="accepted" style="padding:4px 8px; font-size:0.8rem;">Reopen &amp; Accept (FAQ-12)</button>';
+        } else {
+          actions = '<span style="color:green;">&#10003; Accepted</span>';
+        }
+        html += '<tr>' +
+          '<td>#' + escapeHtml(ap.id) + '</td>' +
+          '<td>Sub #' + escapeHtml(ap.submissionId) + ' · <strong>' + escapeHtml(ap.constraintId) + '</strong> (-' + escapeHtml(ap.deduction) + ' pts)</td>' +
+          '<td>' + escapeHtml(ap.reason) + '</td>' +
+          '<td><span class="badge ' + aCls + '">' + escapeHtml(ap.status) + '</span>' + histHtml + '</td>' +
+          '<td>' + actions + '</td>' +
+        '</tr>';
+      }
+      html += '</tbody></table>';
+      el.innerHTML = html;
+      el.querySelectorAll('.appeal-decide-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          decideAppealUi(btn.getAttribute('data-id'), btn.getAttribute('data-decision'));
+        });
+      });
+    }
+
+    async function decideAppealUi(appealId, decision) {
+      const reason = prompt('Enter TA reason to ' + decision + ' appeal #' + appealId + ' (FAQ-13):');
+      if (!reason || !reason.trim()) return;
+      const res = await fetch('/v1/labs/' + currentLabId + '/appeals/' + encodeURIComponent(appealId), {
+        method: 'PUT',
+        headers: { 'Authorization': 'Bearer ' + activeToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision, reason: reason.trim() })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert('Error: ' + (data.detail || data.title || res.status));
+        return;
+      }
+      await fetchAppealsQueue();
+      await fetchReviewQueue();
     }
 
     async function fetchReviewQueue() {
@@ -487,6 +713,7 @@ ${CLIENT_HELPERS}
       const data = await res.json();
       if (res.ok) {
         document.getElementById('publishStatus').innerHTML = '<span style="color:green;">&#10003; Marks successfully published!</span>';
+        await fetchAppealsQueue();
       } else {
         document.getElementById('publishStatus').innerHTML = '<span style="color:red;">Publish refused: ' + escapeHtml(data.detail || data.title) + '</span>';
       }

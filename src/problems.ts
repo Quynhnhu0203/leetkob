@@ -14,6 +14,11 @@ export const PROBLEMS = {
   "lab-still-open": { status: 409, title: "Lab still open" },
   "reviews-pending": { status: 409, title: "Reviews pending" },
   "lab-published": { status: 409, title: "Lab already published" },
+  "lab-not-published": { status: 409, title: "Lab not published yet" },
+  "appeal-window-closed": { status: 409, title: "Appeal window closed" },
+  "appeal-exists": { status: 409, title: "Appeal already exists" },
+  "no-deduction": { status: 409, title: "No deduction to appeal" },
+  "too-many-requests": { status: 429, title: "Too many requests" },
   internal: { status: 500, title: "Internal error" },
 } as const;
 

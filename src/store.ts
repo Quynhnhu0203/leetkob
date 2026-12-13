@@ -1,6 +1,6 @@
 import { randomInt } from "node:crypto";
 
-export type Role = "admin" | "ta" | "student";
+export type Role = "admin" | "ta" | "student" | "observer";
 
 export interface User {
   id: number;
@@ -97,10 +97,59 @@ export interface Submission {
   labId: number;
   studentId: number;
   code: string;
-  status: "queued" | "judged";
-  testVerdict?: string;
+  status: "queued" | "judging" | "judged";
+  testVerdict?: string | undefined;
   submittedAt: Date;
-  judgedAt?: Date;
+  judgedAt?: Date | undefined;
+}
+
+export interface SubmissionStatusEvent {
+  id: number;
+  labId: number;
+  status: "queued" | "judging" | "judged";
+  testVerdict?: string | undefined;
+  updatedAt: string;
+}
+
+export type AppealStatus = "pending" | "accepted" | "rejected";
+
+export interface AppealDecisionRecord {
+  decision: "accepted" | "rejected";
+  decidedBy: number;
+  decidedAt: string;
+  reason: string;
+  previousMark: number;
+  newMark: number;
+}
+
+export interface Appeal {
+  id: number;
+  labId: number;
+  submissionId: number;
+  studentId: number;
+  constraintId: string;
+  deduction: number;
+  reason: string;
+  status: AppealStatus;
+  createdAt: string;
+  decidedBy: number | null;
+  decidedAt: string | null;
+  decisionReason: string | null;
+  history: AppealDecisionRecord[];
+}
+
+export const MAX_MARK = 10;
+
+/**
+ * Published mark per FAQ-04 & FAQ-11: AC starts at 10 minus active violation deductions,
+ * floored at 0; non-AC submissions receive 0.
+ */
+export function computePublishedMark(
+  testVerdict: string | undefined,
+  totalDeduction: number,
+): number {
+  if (testVerdict !== "AC") return 0;
+  return Math.max(0, MAX_MARK - totalDeduction);
 }
 
 /**
@@ -139,9 +188,43 @@ export interface Store {
 
   // Submissions & Queue
   createSubmission(data: { labId: number; studentId: number; code: string }): Promise<Submission>;
+  createSubmissionIdempotent(data: {
+    labId: number;
+    studentId: number;
+    code: string;
+    idempotencyKey?: string | undefined;
+  }): Promise<{ submission: Submission; created: boolean }>;
   submission(id: number): Promise<Submission | undefined>;
   listSubmissions(labId: number): Promise<Submission[]>;
+  setSubmissionJudging(id: number): Promise<boolean>;
   setSubmissionJudged(id: number, testVerdict: string, verdicts: NewVerdict[]): Promise<boolean>;
+  onSubmissionStatus(
+    submissionId: number,
+    listener: (event: SubmissionStatusEvent) => void,
+  ): () => void;
+
+  // Appeals (PA#5, FAQ-12/13/14)
+  createAppeal(data: {
+    labId: number;
+    submissionId: number;
+    studentId: number;
+    constraintId: string;
+    deduction: number;
+    reason: string;
+    now: Date;
+  }): Promise<Appeal>;
+  appeal(appealId: number): Promise<Appeal | undefined>;
+  findAppeal(submissionId: number, constraintId: string): Promise<Appeal | undefined>;
+  listAppealsForLab(labId: number): Promise<Appeal[]>;
+  listAppealsForSubmission(submissionId: number): Promise<Appeal[]>;
+  decideAppeal(data: {
+    labId: number;
+    appealId: number;
+    decision: "accepted" | "rejected";
+    decidedBy: number;
+    reason: string;
+    now: Date;
+  }): Promise<{ appeal: Appeal; mark: number; totalDeduction: number } | undefined>;
 
   // Review Queue
   getReviewQueue(labId: number): Promise<ReviewItem[]>;
@@ -200,10 +283,14 @@ export class InMemoryStore implements Store {
   private readonly submissions = new Map<number, Submission>();
   private readonly reviewItems: ReviewItem[] = [];
   private readonly publications = new Map<number, Publication>();
+  private readonly appeals = new Map<number, Appeal>();
+  private readonly idempotencyKeys = new Map<string, number>();
+  private readonly statusListeners = new Map<number, Set<(event: SubmissionStatusEvent) => void>>();
 
   private nextLabId = 100;
   private nextSubmissionId = 100;
   private nextTestId = 1;
+  private nextAppealId = 1;
 
   private readonly random: () => number;
 
@@ -376,6 +463,37 @@ export class InMemoryStore implements Store {
     return Promise.resolve({ ...sub });
   }
 
+  createSubmissionIdempotent(data: {
+    labId: number;
+    studentId: number;
+    code: string;
+    idempotencyKey?: string | undefined;
+  }): Promise<{ submission: Submission; created: boolean }> {
+    const trimmedKey = data.idempotencyKey?.trim();
+    if (trimmedKey) {
+      const compositeKey = `${data.studentId}:${data.labId}:${trimmedKey}`;
+      const existingId = this.idempotencyKeys.get(compositeKey);
+      if (existingId !== undefined) {
+        const existing = this.submissions.get(existingId);
+        if (existing) {
+          return Promise.resolve({ submission: { ...existing }, created: false });
+        }
+      }
+      const sub: Submission = {
+        id: this.nextSubmissionId++,
+        labId: data.labId,
+        studentId: data.studentId,
+        code: data.code,
+        status: "queued",
+        submittedAt: new Date(),
+      };
+      this.submissions.set(sub.id, sub);
+      this.idempotencyKeys.set(compositeKey, sub.id);
+      return Promise.resolve({ submission: { ...sub }, created: true });
+    }
+    return this.createSubmission(data).then((submission) => ({ submission, created: true }));
+  }
+
   submission(id: number): Promise<Submission | undefined> {
     const s = this.submissions.get(id);
     return Promise.resolve(s ? { ...s } : undefined);
@@ -384,6 +502,53 @@ export class InMemoryStore implements Store {
   listSubmissions(labId: number): Promise<Submission[]> {
     const list = Array.from(this.submissions.values()).filter((s) => s.labId === labId);
     return Promise.resolve(list.map((s) => ({ ...s })));
+  }
+
+  private emitSubmissionStatus(sub: Submission): void {
+    const listeners = this.statusListeners.get(sub.id);
+    if (!listeners || listeners.size === 0) return;
+    const event: SubmissionStatusEvent = {
+      id: sub.id,
+      labId: sub.labId,
+      status: sub.status,
+      testVerdict: sub.testVerdict,
+      updatedAt: new Date().toISOString(),
+    };
+    for (const listener of [...listeners]) {
+      try {
+        listener(event);
+      } catch {
+        // Isolate subscriber errors from worker loop
+      }
+    }
+  }
+
+  onSubmissionStatus(
+    submissionId: number,
+    listener: (event: SubmissionStatusEvent) => void,
+  ): () => void {
+    let set = this.statusListeners.get(submissionId);
+    if (!set) {
+      set = new Set();
+      this.statusListeners.set(submissionId, set);
+    }
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0) {
+        this.statusListeners.delete(submissionId);
+      }
+    };
+  }
+
+  setSubmissionJudging(id: number): Promise<boolean> {
+    const sub = this.submissions.get(id);
+    if (!sub || sub.status === "judged") return Promise.resolve(false);
+    if (sub.status !== "judging") {
+      sub.status = "judging";
+      this.emitSubmissionStatus(sub);
+    }
+    return Promise.resolve(true);
   }
 
   setSubmissionJudged(id: number, testVerdict: string, verdicts: NewVerdict[]): Promise<boolean> {
@@ -406,7 +571,122 @@ export class InMemoryStore implements Store {
         reviewed: false,
       });
     }
+    this.emitSubmissionStatus(sub);
     return Promise.resolve(true);
+  }
+
+  createAppeal(data: {
+    labId: number;
+    submissionId: number;
+    studentId: number;
+    constraintId: string;
+    deduction: number;
+    reason: string;
+    now: Date;
+  }): Promise<Appeal> {
+    const appeal: Appeal = {
+      id: this.nextAppealId++,
+      labId: data.labId,
+      submissionId: data.submissionId,
+      studentId: data.studentId,
+      constraintId: data.constraintId,
+      deduction: data.deduction,
+      reason: data.reason,
+      status: "pending",
+      createdAt: data.now.toISOString(),
+      decidedBy: null,
+      decidedAt: null,
+      decisionReason: null,
+      history: [],
+    };
+    this.appeals.set(appeal.id, appeal);
+    return Promise.resolve(structuredClone(appeal));
+  }
+
+  appeal(appealId: number): Promise<Appeal | undefined> {
+    const a = this.appeals.get(appealId);
+    return Promise.resolve(a ? structuredClone(a) : undefined);
+  }
+
+  findAppeal(submissionId: number, constraintId: string): Promise<Appeal | undefined> {
+    for (const a of this.appeals.values()) {
+      if (a.submissionId === submissionId && a.constraintId === constraintId) {
+        return Promise.resolve(structuredClone(a));
+      }
+    }
+    return Promise.resolve(undefined);
+  }
+
+  listAppealsForLab(labId: number): Promise<Appeal[]> {
+    const list = Array.from(this.appeals.values())
+      .filter((a) => a.labId === labId)
+      .sort((a, b) => a.id - b.id);
+    return Promise.resolve(list.map((a) => structuredClone(a)));
+  }
+
+  listAppealsForSubmission(submissionId: number): Promise<Appeal[]> {
+    const list = Array.from(this.appeals.values())
+      .filter((a) => a.submissionId === submissionId)
+      .sort((a, b) => a.id - b.id);
+    return Promise.resolve(list.map((a) => structuredClone(a)));
+  }
+
+  private submissionTotalDeduction(labId: number, submissionId: number): number {
+    return this.reviewItems
+      .filter(
+        (r) => r.labId === labId && r.submissionId === submissionId && r.verdict === "violation",
+      )
+      .reduce((sum, r) => sum + r.deduction, 0);
+  }
+
+  decideAppeal(data: {
+    labId: number;
+    appealId: number;
+    decision: "accepted" | "rejected";
+    decidedBy: number;
+    reason: string;
+    now: Date;
+  }): Promise<{ appeal: Appeal; mark: number; totalDeduction: number } | undefined> {
+    const appeal = this.appeals.get(data.appealId);
+    if (!appeal || appeal.labId !== data.labId) return Promise.resolve(undefined);
+
+    const sub = this.submissions.get(appeal.submissionId);
+    if (!sub) return Promise.resolve(undefined);
+
+    const prevDeduction = this.submissionTotalDeduction(data.labId, appeal.submissionId);
+    const previousMark = computePublishedMark(sub.testVerdict, prevDeduction);
+
+    const reviewItem = this.reviewItems.find(
+      (r) =>
+        r.labId === data.labId &&
+        r.submissionId === appeal.submissionId &&
+        r.constraintId === appeal.constraintId,
+    );
+    if (reviewItem) {
+      reviewItem.verdict = data.decision === "accepted" ? "pass" : "violation";
+      reviewItem.reviewed = true;
+      reviewItem.reviewedBy = data.decidedBy;
+      reviewItem.reviewedAt = data.now.toISOString();
+    }
+
+    const totalDeduction = this.submissionTotalDeduction(data.labId, appeal.submissionId);
+    const mark = computePublishedMark(sub.testVerdict, totalDeduction);
+    const decidedAt = data.now.toISOString();
+
+    appeal.status = data.decision;
+    appeal.decidedBy = data.decidedBy;
+    appeal.decidedAt = decidedAt;
+    appeal.decisionReason = data.reason;
+    appeal.history.push({
+      decision: data.decision,
+      decidedBy: data.decidedBy,
+      decidedAt,
+      reason: data.reason,
+      previousMark,
+      newMark: mark,
+    });
+
+    return Promise.resolve({ appeal: structuredClone(appeal), mark, totalDeduction });
   }
 
   unjudgedCount(labId: number): Promise<number> {
