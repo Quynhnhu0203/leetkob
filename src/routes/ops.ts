@@ -105,4 +105,3 @@ export function registerOpsRoutes(
     return reply.code(200).send({ count: alerts.length, alerts });
   });
 }
-

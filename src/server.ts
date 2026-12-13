@@ -21,7 +21,8 @@ const port = Number(process.env.PORT || 3000);
 const rawTimeout = Number(process.env.LLM_TIMEOUT_MS || 25000);
 const llmTimeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 25000;
 const rawConcurrency = Number(process.env.JUDGE_CONCURRENCY || 3);
-const judgeConcurrency = Number.isFinite(rawConcurrency) && rawConcurrency >= 1 ? rawConcurrency : 3;
+const judgeConcurrency =
+  Number.isFinite(rawConcurrency) && rawConcurrency >= 1 ? rawConcurrency : 3;
 const rawSloMs = Number(process.env.SLO_JUDGE_MS || 60000);
 const sloJudgeMs = Number.isFinite(rawSloMs) && rawSloMs > 0 ? rawSloMs : 60000;
 

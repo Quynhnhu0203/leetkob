@@ -170,4 +170,3 @@ export function renderOpsHtml(version: VersionInfo): string {
 </body>
 </html>`;
 }
-
