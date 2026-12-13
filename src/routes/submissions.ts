@@ -3,6 +3,7 @@ import { sendProblem } from "../problems.js";
 import { authenticate } from "../auth.js";
 import { computePublishedMark, MAX_MARK, type Store, type Submission } from "../store.js";
 import type { SubmissionQueue } from "../queue/queue.js";
+import { newSpanId, newTraceId, type TelemetryStore } from "../ops/telemetry.js";
 
 type LabParams = { Params: { labId: string } };
 type SubmissionParams = { Params: { submissionId: string } };
@@ -21,9 +22,11 @@ export function registerSubmissionRoutes(
   store: Store,
   queue: SubmissionQueue,
   now: () => Date = () => new Date(),
+  telemetry?: TelemetryStore,
 ): void {
   // POST /v1/labs/:labId/submissions — Student submits C++ code onto the queue
   app.post<LabParams>("/v1/labs/:labId/submissions", async (req, reply) => {
+    const httpStartMs = Date.now();
     const user = await authenticate(req, store);
     if (!user) {
       void reply.header("WWW-Authenticate", 'Bearer realm="leetkob"');
@@ -86,11 +89,38 @@ export function registerSubmissionRoutes(
       idempotencyKey,
     });
 
+    const traceId = newTraceId();
+    const httpSpanId = newSpanId();
+
     if (created) {
       await queue.enqueue({
         submissionId: sub.id,
         labId: lab.id,
         code: body.code,
+        traceId,
+        parentSpanId: httpSpanId,
+      });
+      const httpEndMs = Date.now();
+      telemetry?.recordSpan({
+        traceId,
+        spanId: httpSpanId,
+        name: "http.submit",
+        service: "leetkob-api",
+        submissionId: sub.id,
+        labId: lab.id,
+        startTimeMs: httpStartMs,
+        endTimeMs: httpEndMs,
+        status: "ok",
+        attributes: { method: "POST", route: "/v1/labs/:labId/submissions", statusCode: 202 },
+      });
+      telemetry?.log({
+        level: "info",
+        service: "leetkob-api",
+        submissionId: sub.id,
+        labId: lab.id,
+        traceId,
+        event: "submission.enqueued",
+        data: { status: sub.status },
       });
     } else {
       void reply.header("Idempotent-Replayed", "true");
@@ -100,6 +130,7 @@ export function registerSubmissionRoutes(
       id: sub.id,
       labId: lab.id,
       status: sub.status,
+      traceId: created ? traceId : undefined,
       submittedAt: sub.submittedAt.toISOString(),
     });
   });

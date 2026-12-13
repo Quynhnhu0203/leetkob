@@ -7,6 +7,8 @@ import { JudgeWorker } from "./queue/worker.js";
 import { reviewSubmission } from "./reviewer/pipeline.js";
 import { budgetFromEnv } from "./reviewer/budget.js";
 import { GeminiModelClient } from "./model/client.js";
+import { TelemetryStore } from "./ops/telemetry.js";
+import { getAppVersion } from "./version.js";
 
 // Load .env locally when present (Node 22 built-in loader; never read or printed)
 try {
@@ -18,8 +20,20 @@ try {
 const port = Number(process.env.PORT || 3000);
 const rawTimeout = Number(process.env.LLM_TIMEOUT_MS || 25000);
 const llmTimeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 25000;
-// Accounts and classes only: every lab is created by a TA through the product.
+const rawConcurrency = Number(process.env.JUDGE_CONCURRENCY || 3);
+const judgeConcurrency = Number.isFinite(rawConcurrency) && rawConcurrency >= 1 ? rawConcurrency : 3;
+const rawSloMs = Number(process.env.SLO_JUDGE_MS || 60000);
+const sloJudgeMs = Number.isFinite(rawSloMs) && rawSloMs > 0 ? rawSloMs : 60000;
+
 const dataDir = process.env.DATA_DIR?.trim();
+const version = getAppVersion(process.env);
+const telemetry = new TelemetryStore({
+  dataDir,
+  sloJudgeMs,
+  webhookUrl: process.env.ALERT_WEBHOOK_URL?.trim() || undefined,
+});
+
+// Accounts and classes only: every lab is created by a TA through the product.
 const store = new InMemoryStore(buildDeploymentSeed(process.env), {
   snapshotPath: dataDir ? path.join(dataDir, "state.json") : undefined,
 });
@@ -36,19 +50,49 @@ const modelClient =
 // Cost cap per lab (LLM_COST_CAP_USD_PER_LAB, default $0.20).
 const budget = budgetFromEnv();
 
-// Separate background worker judging submissions from the queue
+// Concurrent background worker pool judging submissions from the queue
 const worker = new JudgeWorker({
   queue,
   store,
-  reviewerFn: (code, lab, constraints) =>
+  concurrency: judgeConcurrency,
+  telemetry,
+  reviewerFn: (code, lab, constraints, telemetryHooks) =>
     reviewSubmission(
       { statement: lab.statement ?? "", constraints, code },
-      { model: modelClient, labId: lab.id, timeoutMs: llmTimeoutMs, budget },
+      {
+        model: modelClient,
+        labId: lab.id,
+        timeoutMs: llmTimeoutMs,
+        budget,
+        telemetry: telemetryHooks,
+      },
     ),
 });
 worker.start();
 
-const app = buildApp({ store, queue, logger: true });
+// Periodic SLO / oldest-job-age check even while jobs sit waiting in queue
+const sloTicker = setInterval(() => {
+  void queue.oldestPendingAgeMs().then((age) => {
+    telemetry.evaluateSlo(age);
+  });
+}, 15_000);
+sloTicker.unref();
+
+const app = buildApp({
+  store,
+  queue,
+  logger: true,
+  version,
+  telemetry,
+  capUsdPerLab: budget.capUsd,
+});
+
+telemetry.log({
+  level: "info",
+  service: "leetkob-api",
+  event: "server.starting",
+  data: { port, commit: version.commit, tag: version.tag, judgeConcurrency, sloJudgeMs },
+});
 
 app.listen({ port, host: "0.0.0.0" }).catch((err: unknown) => {
   console.error(err);

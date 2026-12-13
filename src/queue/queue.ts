@@ -7,22 +7,38 @@ export interface SubmissionJob {
   code: string;
   status: JobStatus;
   enqueuedAt: Date;
-  processedAt?: Date;
+  processedAt?: Date | undefined;
+  traceId?: string | undefined;
+  parentSpanId?: string | undefined;
 }
 
 export interface SubmissionQueue {
-  enqueue(job: { submissionId: number; labId: number; code: string }): Promise<SubmissionJob>;
+  enqueue(job: {
+    submissionId: number;
+    labId: number;
+    code: string;
+    traceId?: string | undefined;
+    parentSpanId?: string | undefined;
+  }): Promise<SubmissionJob>;
   dequeue(): Promise<SubmissionJob | undefined>;
   getJob(id: number): Promise<SubmissionJob | undefined>;
   markCompleted(id: number): Promise<void>;
   pendingCount(): Promise<number>;
+  processingCount(): Promise<number>;
+  oldestPendingAgeMs(): Promise<number>;
 }
 
 export class InMemorySubmissionQueue implements SubmissionQueue {
   private jobs: SubmissionJob[] = [];
   private nextId = 1;
 
-  enqueue(job: { submissionId: number; labId: number; code: string }): Promise<SubmissionJob> {
+  enqueue(job: {
+    submissionId: number;
+    labId: number;
+    code: string;
+    traceId?: string | undefined;
+    parentSpanId?: string | undefined;
+  }): Promise<SubmissionJob> {
     const item: SubmissionJob = {
       id: this.nextId++,
       submissionId: job.submissionId,
@@ -30,6 +46,8 @@ export class InMemorySubmissionQueue implements SubmissionQueue {
       code: job.code,
       status: "queued",
       enqueuedAt: new Date(),
+      traceId: job.traceId,
+      parentSpanId: job.parentSpanId,
     };
     this.jobs.push(item);
     return Promise.resolve({ ...item });
@@ -58,5 +76,20 @@ export class InMemorySubmissionQueue implements SubmissionQueue {
 
   pendingCount(): Promise<number> {
     return Promise.resolve(this.jobs.filter((j) => j.status === "queued").length);
+  }
+
+  processingCount(): Promise<number> {
+    return Promise.resolve(this.jobs.filter((j) => j.status === "processing").length);
+  }
+
+  oldestPendingAgeMs(): Promise<number> {
+    let oldest: number | undefined;
+    for (const j of this.jobs) {
+      if (j.status === "queued") {
+        const t = j.enqueuedAt.getTime();
+        if (oldest === undefined || t < oldest) oldest = t;
+      }
+    }
+    return Promise.resolve(oldest === undefined ? 0 : Math.max(0, Date.now() - oldest));
   }
 }
