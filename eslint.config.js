@@ -18,7 +18,7 @@ export default tseslint.config(
   { files: ["*.js"], ...tseslint.configs.disableTypeChecked },
   // Plain Node scripts that CI runs and that print their findings.
   {
-    files: ["tools/**/*.mjs"],
+    files: ["tools/**/*.mjs", "load/**/*.mjs"],
     ...tseslint.configs.disableTypeChecked,
     languageOptions: {
       ...tseslint.configs.disableTypeChecked.languageOptions,
