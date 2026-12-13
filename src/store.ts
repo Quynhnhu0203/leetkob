@@ -1,4 +1,6 @@
 import { randomInt } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 
 export type Role = "admin" | "ta" | "student" | "observer";
 
@@ -86,6 +88,8 @@ export function passSampleSize(passes: number): number {
 export interface StoreOptions {
   /** Uniform in [0, 1). The server's own random source; tests pin it with a seed. */
   random?: () => number;
+  /** Optional JSON file path for restart-safe state persistence in Docker deployments. */
+  snapshotPath?: string | undefined;
 }
 
 function cryptoRandom(): number {
@@ -293,9 +297,11 @@ export class InMemoryStore implements Store {
   private nextAppealId = 1;
 
   private readonly random: () => number;
+  private readonly snapshotPath?: string | undefined;
 
   constructor(seed: Seed = {}, options: StoreOptions = {}) {
     this.random = options.random ?? cryptoRandom;
+    this.snapshotPath = options.snapshotPath;
     for (const u of seed.users ?? []) this.users.set(u.token, { id: u.id, role: u.role });
     for (const c of seed.classes ?? []) {
       this.classTas.set(c.id, new Set(c.taIds));
@@ -342,6 +348,89 @@ export class InMemoryStore implements Store {
         queueReason: (r.queued ?? true) ? (r.queueReason ?? "violation") : undefined,
         reviewed: r.reviewed,
       });
+    }
+    if (this.snapshotPath) {
+      this.loadSnapshotFromDisk(this.snapshotPath);
+    }
+  }
+
+  private persist(): void {
+    if (!this.snapshotPath) return;
+    try {
+      fs.mkdirSync(path.dirname(this.snapshotPath), { recursive: true });
+      const payload = {
+        nextLabId: this.nextLabId,
+        nextSubmissionId: this.nextSubmissionId,
+        nextTestId: this.nextTestId,
+        nextAppealId: this.nextAppealId,
+        labs: Array.from(this.labs.values()).map((l) => ({
+          ...l,
+          closesAt: l.closesAt.toISOString(),
+        })),
+        constraints: Array.from(this.constraints.entries()),
+        tests: Array.from(this.tests.entries()),
+        submissions: Array.from(this.submissions.values()).map((s) => ({
+          ...s,
+          submittedAt: s.submittedAt.toISOString(),
+          judgedAt: s.judgedAt?.toISOString(),
+        })),
+        reviewItems: this.reviewItems,
+        publications: Array.from(this.publications.values()),
+        appeals: Array.from(this.appeals.values()),
+        idempotencyKeys: Array.from(this.idempotencyKeys.entries()),
+      };
+      const tmp = `${this.snapshotPath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(payload), "utf8");
+      fs.renameSync(tmp, this.snapshotPath);
+    } catch {
+      // Non-fatal: keep running in memory if volume is temporarily unwritable
+    }
+  }
+
+  private loadSnapshotFromDisk(filePath: string): void {
+    if (!fs.existsSync(filePath)) return;
+    try {
+      const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as {
+        nextLabId?: number;
+        nextSubmissionId?: number;
+        nextTestId?: number;
+        nextAppealId?: number;
+        labs?: Array<Omit<Lab, "closesAt"> & { closesAt: string }>;
+        constraints?: Array<[number, Constraint[]]>;
+        tests?: Array<[number, LabTest[]]>;
+        submissions?: Array<
+          Omit<Submission, "submittedAt" | "judgedAt"> & { submittedAt: string; judgedAt?: string }
+        >;
+        reviewItems?: ReviewItem[];
+        publications?: Publication[];
+        appeals?: Appeal[];
+        idempotencyKeys?: Array<[string, number]>;
+      };
+      if (typeof raw.nextLabId === "number") this.nextLabId = raw.nextLabId;
+      if (typeof raw.nextSubmissionId === "number") this.nextSubmissionId = raw.nextSubmissionId;
+      if (typeof raw.nextTestId === "number") this.nextTestId = raw.nextTestId;
+      if (typeof raw.nextAppealId === "number") this.nextAppealId = raw.nextAppealId;
+      for (const l of raw.labs ?? []) {
+        this.labs.set(l.id, { ...l, closesAt: new Date(l.closesAt) });
+      }
+      for (const [labId, list] of raw.constraints ?? []) this.constraints.set(labId, list);
+      for (const [labId, list] of raw.tests ?? []) this.tests.set(labId, list);
+      for (const s of raw.submissions ?? []) {
+        this.submissions.set(s.id, {
+          ...s,
+          submittedAt: new Date(s.submittedAt),
+          judgedAt: s.judgedAt ? new Date(s.judgedAt) : undefined,
+        });
+      }
+      if (Array.isArray(raw.reviewItems)) {
+        this.reviewItems.length = 0;
+        this.reviewItems.push(...raw.reviewItems);
+      }
+      for (const p of raw.publications ?? []) this.publications.set(p.labId, p);
+      for (const a of raw.appeals ?? []) this.appeals.set(a.id, a);
+      for (const [k, v] of raw.idempotencyKeys ?? []) this.idempotencyKeys.set(k, v);
+    } catch {
+      // Ignore corrupt snapshot file on startup
     }
   }
 
@@ -402,6 +491,7 @@ export class InMemoryStore implements Store {
       submissionCount: count,
     };
     this.publications.set(labId, publication);
+    this.persist();
     return Promise.resolve({ created: true, publication });
   }
 
@@ -419,6 +509,7 @@ export class InMemoryStore implements Store {
       closesAt: data.closesAt,
     };
     this.labs.set(lab.id, lab);
+    this.persist();
     return Promise.resolve(lab);
   }
 
@@ -426,6 +517,7 @@ export class InMemoryStore implements Store {
     const list = this.constraints.get(labId) ?? [];
     list.push(constraint);
     this.constraints.set(labId, list);
+    this.persist();
     return Promise.resolve();
   }
 
@@ -443,6 +535,7 @@ export class InMemoryStore implements Store {
     };
     list.push(t);
     this.tests.set(labId, list);
+    this.persist();
     return Promise.resolve(t);
   }
 
@@ -460,6 +553,7 @@ export class InMemoryStore implements Store {
       submittedAt: new Date(),
     };
     this.submissions.set(sub.id, sub);
+    this.persist();
     return Promise.resolve({ ...sub });
   }
 
@@ -489,6 +583,7 @@ export class InMemoryStore implements Store {
       };
       this.submissions.set(sub.id, sub);
       this.idempotencyKeys.set(compositeKey, sub.id);
+      this.persist();
       return Promise.resolve({ submission: { ...sub }, created: true });
     }
     return this.createSubmission(data).then((submission) => ({ submission, created: true }));
@@ -572,6 +667,7 @@ export class InMemoryStore implements Store {
       });
     }
     this.emitSubmissionStatus(sub);
+    this.persist();
     return Promise.resolve(true);
   }
 
@@ -600,6 +696,7 @@ export class InMemoryStore implements Store {
       history: [],
     };
     this.appeals.set(appeal.id, appeal);
+    this.persist();
     return Promise.resolve(structuredClone(appeal));
   }
 
@@ -686,6 +783,7 @@ export class InMemoryStore implements Store {
       newMark: mark,
     });
 
+    this.persist();
     return Promise.resolve({ appeal: structuredClone(appeal), mark, totalDeduction });
   }
 
@@ -759,6 +857,7 @@ export class InMemoryStore implements Store {
     item.reviewed = true;
     item.reviewedBy = reviewedBy;
     item.reviewedAt = new Date().toISOString();
+    this.persist();
     return Promise.resolve(true);
   }
 

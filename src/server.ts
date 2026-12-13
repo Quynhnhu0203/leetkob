@@ -1,6 +1,7 @@
+import path from "node:path";
 import { buildApp } from "./app.js";
 import { InMemoryStore } from "./store.js";
-import { DEMO_SEED } from "./seed.js";
+import { buildDeploymentSeed } from "./seed.js";
 import { InMemorySubmissionQueue } from "./queue/queue.js";
 import { JudgeWorker } from "./queue/worker.js";
 import { reviewSubmission } from "./reviewer/pipeline.js";
@@ -18,7 +19,10 @@ const port = Number(process.env.PORT || 3000);
 const rawTimeout = Number(process.env.LLM_TIMEOUT_MS || 25000);
 const llmTimeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 25000;
 // Accounts and classes only: every lab is created by a TA through the product.
-const store = new InMemoryStore(DEMO_SEED);
+const dataDir = process.env.DATA_DIR?.trim();
+const store = new InMemoryStore(buildDeploymentSeed(process.env), {
+  snapshotPath: dataDir ? path.join(dataDir, "state.json") : undefined,
+});
 const queue = new InMemorySubmissionQueue();
 // No key, or MODEL_OFF=1: the model is off and every semantic constraint goes to the TA as unsure.
 const modelClient =
