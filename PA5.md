@@ -1,14 +1,15 @@
 # PA#5 — Final build, running and observed
 
 Team: 23120068 Lê Nguyễn Minh Nhật · 23120069 Nguyễn Trần Quỳnh Như · 23120078 Đặng Mai Quốc  
-Repository: https://github.com/Quynhnhu0203/leetkob (public)
+Repository: https://github.com/Quynhnhu0203/leetkob (public)  
+Deadline: Wednesday, December 23, 2026, 22:00 · Marking window: Thursday, December 24 to Wednesday, December 30, 2026, 22:00 (keep `pa5` live throughout window)
 
 ---
 
 ## 1. Public Deployment (`pa5`), Configuration & Rollback
 
 - **Public HTTPS URL:** `https://leetkob-web.japaneast.cloudapp.azure.com`
-  - Web UI: `https://leetkob-web.japaneast.cloudapp.azure.com/ui` (footer displays the deployed commit hash & tag)
+  - Web UI: `https://leetkob-web.japaneast.cloudapp.azure.com/ui` (supports pasting any `ACCESS.md` bearer token via `GET /v1/me`, and displays the deployed commit hash & tag in the footer)
   - Version endpoint: `https://leetkob-web.japaneast.cloudapp.azure.com/v1/version` (`{ commit, tag, builtAt, nodeVersion }`)
 - **Accounts & read-only observability credentials:** Stored privately in `ACCESS.md` inside the submission zip (listed in [`.gitignore`](.gitignore) and never committed to git).
 
@@ -41,7 +42,7 @@ docker compose up --build -d
 curl -fsS https://leetkob-web.japaneast.cloudapp.azure.com/v1/version
 ```
 
-The Docker volume `leetkob-data` (`/data/state.json` and `/data/ops-*.jsonl`) persists across container restarts and rollbacks.
+The Docker volume `leetkob-data` (`/data/state.json`, `/data/ops-metrics.json`, and `/data/ops-*.jsonl`) persists across container restarts and rollbacks.
 
 ---
 
@@ -53,7 +54,7 @@ Contract specs: [`docs/contract/publish.md`](docs/contract/publish.md) and [`doc
 - **[FAQ-04](https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-04) & [FAQ-11](https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-11):** Published mark is `max(0, 10 - sum(activeDeductions))` for `AC` submissions (`0` for non-`AC`), deducted at most once per violated constraint.
 - **[FAQ-08](https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-08):** Before Publish, students see only real-time judge status (`queued` → `judging` → `judged` via SSE `GET /v1/submissions/:id/events`, no page reload) and `testVerdict`; constraint verdicts and deductions remain hidden.
 - **[FAQ-09](https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-09), [FAQ-10](https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-10) & [FAQ-12](https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-12):** TA reviews every `violation`, `unsure`, and random `ceil(10%)` of `pass` verdicts before Publish; Publish is idempotent. After Publish, TAs may still adjust a submission's deduction via appeal decisions (including overturning a rejected appeal) with mandatory reason and immutable audit history.
-- **[FAQ-13](https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-13) & [FAQ-14](https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-14):** Early appeals before Publish are refused (`409 lab-not-published`). After Publish, students have 7 days to appeal a deducted constraint once (`409 appeal-window-closed` after 7 days; `409 no-deduction` on `pass`). Students cannot reopen a rejected appeal (`409 appeal-exists`), while a TA of the class can reopen and accept it with a reason (`PUT /v1/labs/:labId/appeals/:appealId`), preserving who decided, when, why, and `previousMark -> newMark` in `history[]`.
+- **[FAQ-13](https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-13) & [FAQ-14](https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-14):** Early appeals before Publish are refused (`409 lab-not-published`). After Publish, students have 7 days to appeal a deducted constraint once (`409 appeal-window-closed` after 7 days; `409 no-deduction` on `pass`). Students cannot reopen a rejected appeal (`409 appeal-exists`), while a TA of the class can reopen and accept it with a reason (`PUT /v1/labs/:labId/appeals/:appealId`), preserving who decided, when, why, and `previousMark -> newMark` in `history[]`. On `/ui`, TAs can also close an open lab window immediately (`Close Now` → `POST /v1/labs/:labId/close`) before pressing Publish, and students have a direct **Submit Appeal by Submission ID** form to demonstrate early (`409`) and cross-student (`404`) refusals directly in the browser.
 
 ---
 
