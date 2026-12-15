@@ -354,7 +354,12 @@ export class TelemetryStore {
     }
   }
 
-  log(entry: Omit<StructuredLogEntry, "time" | "id"> & { id?: string | undefined }): void {
+  log(
+    entry: Omit<StructuredLogEntry, "time" | "id"> & {
+      id?: string | undefined;
+      time?: string | undefined;
+    },
+  ): void {
     const cleanData = entry.data
       ? (sanitizeForLog(entry.data, 0, this.extraSecrets) as Record<string, unknown>)
       : undefined;
@@ -365,7 +370,7 @@ export class TelemetryStore {
         : (entry.traceId ?? `evt-${Date.now()}`));
     const record: StructuredLogEntry = {
       level: entry.level,
-      time: this.now().toISOString(),
+      time: entry.time ?? this.now().toISOString(),
       service: entry.service,
       id,
       submissionId: entry.submissionId,
@@ -493,11 +498,12 @@ export class TelemetryStore {
   ): void {
     const wasFiring = this.firingRules.has(rule);
     if (isFiring && !wasFiring) {
+      const eventTime = this.now().toISOString();
       const record: AlertRecord = {
         id: `alert-${this.nextAlertSeq++}`,
         rule,
         status: "firing",
-        time: this.now().toISOString(),
+        time: eventTime,
         value,
         threshold,
         unit,
@@ -510,6 +516,7 @@ export class TelemetryStore {
       this.appendJsonl("ops-alerts.jsonl", record);
       this.log({
         level: "warn",
+        time: eventTime,
         service: "leetkob-alert",
         id: record.id,
         submissionId,
@@ -520,11 +527,12 @@ export class TelemetryStore {
       this.dispatchWebhook(record);
     } else if (!isFiring && wasFiring) {
       this.firingRules.delete(rule);
+      const eventTime = this.now().toISOString();
       const record: AlertRecord = {
         id: `alert-${this.nextAlertSeq++}`,
         rule,
         status: "resolved",
-        time: this.now().toISOString(),
+        time: eventTime,
         value,
         threshold,
         unit,
@@ -536,6 +544,7 @@ export class TelemetryStore {
       this.appendJsonl("ops-alerts.jsonl", record);
       this.log({
         level: "info",
+        time: eventTime,
         service: "leetkob-alert",
         id: record.id,
         submissionId,
