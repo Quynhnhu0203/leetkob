@@ -1,4 +1,7 @@
 import { describe, it, expect } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { Script } from "node:vm";
 import { buildApp } from "../../src/app.js";
 import { InMemoryStore } from "../../src/store.js";
@@ -193,5 +196,75 @@ describe("PA#5 Criterion 3 — Structured Logs, Distributed Traces, Metrics, SLO
     expect(() => new Script(scripts[0] ?? "")).not.toThrow();
     expect(html).not.toContain("tok-observer");
     expect(html).not.toContain("AIza");
+  });
+
+  it("redacts custom non-tok ACCESS.md secrets and persists aggregate metrics across restarts", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "leetkob-ops-metrics-"));
+    try {
+      const customSecret = "marking-custom-secret-991122";
+      const t1 = new TelemetryStore({
+        dataDir: tmpDir,
+        extraSecrets: [customSecret],
+        now: () => new Date("2026-12-23T11:00:00.000Z"),
+      });
+
+      t1.log({
+        level: "info",
+        service: "leetkob-api",
+        submissionId: 301,
+        event: `auth check for ${customSecret}`,
+        data: { note: `header carried ${customSecret}` },
+      });
+      t1.recordRequest(200, 14);
+      t1.recordRequest(409, 8);
+      t1.recordModelCall({
+        labId: 100,
+        model: "gemini-2.5-flash",
+        durationMs: 420,
+        promptTokens: 300,
+        candidatesTokens: 80,
+        totalTokens: 380,
+        costUsd: 0.001234,
+        error: false,
+        timeout: false,
+      });
+      t1.recordJudgeCompletion({
+        submissionId: 301,
+        traceId: "trace-301",
+        judgeMs: 550,
+        endToEndMs: 700,
+        verdicts: [{ verdict: "pass" }, { verdict: "unsure" }],
+      });
+
+      const logs = t1.queryLogs({ submissionId: 301 });
+      expect(JSON.stringify(logs)).not.toContain(customSecret);
+
+      // Simulate container restart pointing at the same dataDir
+      const t2 = new TelemetryStore({
+        dataDir: tmpDir,
+        extraSecrets: [customSecret],
+        now: () => new Date("2026-12-23T11:01:00.000Z"),
+      });
+      const dash = t2.getDashboard({
+        queueDepth: 0,
+        processing: 0,
+        oldestJobAgeMs: 0,
+        capUsdPerLab: 0.2,
+      });
+
+      expect(dash.requests.total).toBe(2);
+      expect(dash.requests.status2xx).toBe(1);
+      expect(dash.requests.status4xx).toBe(1);
+      expect(dash.judge.count).toBe(1);
+      expect(dash.judge.endToEndP50Ms).toBe(700);
+      expect(dash.model.calls).toBe(1);
+      expect(dash.model.spendUsd).toBe(0.001234);
+      expect(dash.model.spendByLab["100"]).toBe(0.001234);
+      expect(dash.verdicts.total).toBe(2);
+      expect(dash.verdicts.unsure).toBe(1);
+      expect(dash.verdicts.unsureRatePct).toBe(50);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

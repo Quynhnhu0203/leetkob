@@ -153,4 +153,18 @@ describe("UI client helpers", () => {
     expect(page).not.toContain("createSortMergeLab");
     expect(page).not.toContain("Sort with a merge sort you wrote yourself");
   });
+
+  it("includes custom ACCESS.md token login, TA early lab close, and direct submission-id appeal controls", () => {
+    const page = renderAppHtml();
+    for (const id of [
+      "customTokenInput",
+      "closeLabNowBtn",
+      "directAppealSubId",
+      "directAppealConstraintId",
+      "directAppealReason",
+    ]) {
+      expect(page).toContain(`id="${id}"`);
+    }
+    expect(page).toContain("/v1/me");
+  });
 });

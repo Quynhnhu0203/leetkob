@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { buildApp } from "../../src/app.js";
 import { InMemoryStore, type Seed } from "../../src/store.js";
+import { buildDeploymentSeed } from "../../src/seed.js";
 import { InMemorySubmissionQueue } from "../../src/queue/queue.js";
 import { JudgeWorker } from "../../src/queue/worker.js";
 import { reviewSubmission } from "../../src/reviewer/pipeline.js";
@@ -466,5 +467,142 @@ describe("PA#5 Criterion 2 — Publishing, Appeals, Marks & Real-Time Status", (
     expect(replay.json<{ id: number }>().id).toBe(first.json<{ id: number }>().id);
     expect((await store.listSubmissions(lab.id)).length).toBe(1);
     expect(await queue.pendingCount()).toBe(1);
+  });
+
+  it("supports custom ACCESS.md tokens via GET /v1/me, early lab close via POST /v1/labs/:id/close, and observer 403 isolation", async () => {
+    const seed = buildDeploymentSeed({
+      ADMIN_TOKEN: "acc-admin-9988",
+      TA_A_TOKEN: "acc-ta-class1-7766",
+      TA_B_TOKEN: "acc-ta-class2-5544",
+      STU1_TOKEN: "acc-stu1-3322",
+      OBS_TOKEN: "acc-obs-ro-1100",
+    });
+    const store = new InMemoryStore(seed);
+    const queue = new InMemorySubmissionQueue();
+    const now = new Date("2026-12-23T10:00:00.000Z");
+    const app = buildApp({ store, queue, now: () => now });
+
+    // Unauthenticated /v1/me -> 401
+    const unauthMe = await app.inject({ method: "GET", url: "/v1/me" });
+    expect(unauthMe.statusCode).toBe(401);
+
+    // Authenticated /v1/me resolves role and classIds for custom tokens
+    const taMe = await app.inject({
+      method: "GET",
+      url: "/v1/me",
+      headers: { authorization: "Bearer acc-ta-class1-7766" },
+    });
+    expect(taMe.statusCode).toBe(200);
+    expect(taMe.json()).toEqual({ id: 10, role: "ta", classIds: [1] });
+
+    const stuMe = await app.inject({
+      method: "GET",
+      url: "/v1/me",
+      headers: { authorization: "Bearer acc-stu1-3322" },
+    });
+    expect(stuMe.statusCode).toBe(200);
+    expect(stuMe.json()).toEqual({ id: 101, role: "student", classIds: [1] });
+
+    const obsMe = await app.inject({
+      method: "GET",
+      url: "/v1/me",
+      headers: { authorization: "Bearer acc-obs-ro-1100" },
+    });
+    expect(obsMe.statusCode).toBe(200);
+    expect(obsMe.json()).toEqual({ id: 2, role: "observer", classIds: [] });
+
+    // TA creates a lab closing 24h in the future
+    const labRes = await app.inject({
+      method: "POST",
+      url: "/v1/labs",
+      headers: {
+        authorization: "Bearer acc-ta-class1-7766",
+        "content-type": "application/json",
+      },
+      payload: JSON.stringify({
+        classId: 1,
+        name: "Live Walkthrough Lab",
+        statement: "Sort integers.",
+        closesAt: "2026-12-24T10:00:00.000Z",
+      }),
+    });
+    expect(labRes.statusCode).toBe(201);
+    const lab = labRes.json<{ id: number }>();
+
+    // Observer is strictly isolated from lab endpoints (403 forbidden)
+    const obsLabs = await app.inject({
+      method: "GET",
+      url: "/v1/labs",
+      headers: { authorization: "Bearer acc-obs-ro-1100" },
+    });
+    expect(obsLabs.statusCode).toBe(403);
+
+    const obsLabDetail = await app.inject({
+      method: "GET",
+      url: `/v1/labs/${lab.id}`,
+      headers: { authorization: "Bearer acc-obs-ro-1100" },
+    });
+    expect(obsLabDetail.statusCode).toBe(403);
+
+    // Student & cross-class TA cannot close the lab
+    const stuClose = await app.inject({
+      method: "POST",
+      url: `/v1/labs/${lab.id}/close`,
+      headers: { authorization: "Bearer acc-stu1-3322" },
+    });
+    expect(stuClose.statusCode).toBe(403);
+
+    const taBClose = await app.inject({
+      method: "POST",
+      url: `/v1/labs/${lab.id}/close`,
+      headers: { authorization: "Bearer acc-ta-class2-5544" },
+    });
+    expect(taBClose.statusCode).toBe(404);
+
+    // Before closing, Publish fails with 409 lab-still-open
+    const earlyPub = await app.inject({
+      method: "POST",
+      url: `/v1/labs/${lab.id}/publish`,
+      headers: {
+        authorization: "Bearer acc-ta-class1-7766",
+        "content-type": "application/json",
+      },
+      payload: JSON.stringify({ confirm: true }),
+    });
+    expect(earlyPub.statusCode).toBe(409);
+    expect(earlyPub.json<{ type: string }>().type).toBe(
+      "https://leetkob.example/problems/lab-still-open",
+    );
+
+    // TA closes the lab immediately -> Publish now succeeds with 201 without advancing clock
+    const closeRes = await app.inject({
+      method: "POST",
+      url: `/v1/labs/${lab.id}/close`,
+      headers: { authorization: "Bearer acc-ta-class1-7766" },
+    });
+    expect(closeRes.statusCode).toBe(200);
+    expect(closeRes.json<{ closesAt: string }>().closesAt).toBe(now.toISOString());
+
+    const pubAfterClose = await app.inject({
+      method: "POST",
+      url: `/v1/labs/${lab.id}/publish`,
+      headers: {
+        authorization: "Bearer acc-ta-class1-7766",
+        "content-type": "application/json",
+      },
+      payload: JSON.stringify({ confirm: true }),
+    });
+    expect(pubAfterClose.statusCode).toBe(201);
+
+    // Closing an already-published lab returns 409 lab-published
+    const closeAfterPub = await app.inject({
+      method: "POST",
+      url: `/v1/labs/${lab.id}/close`,
+      headers: { authorization: "Bearer acc-ta-class1-7766" },
+    });
+    expect(closeAfterPub.statusCode).toBe(409);
+    expect(closeAfterPub.json<{ type: string }>().type).toBe(
+      "https://leetkob.example/problems/lab-published",
+    );
   });
 });
