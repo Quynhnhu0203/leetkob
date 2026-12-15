@@ -1,4 +1,4 @@
-# Appeals, Published Marks & Real-Time Judge Status — contract, version 1.0
+# Appeals, Published Marks & Real-Time Judge Status — contract, version 1.1
 
 LeeTKOB · CSC13114 PA#5
 
@@ -88,3 +88,21 @@ Each entry in `history`:
 - **Response:** `200 OK` with `Content-Type: text/event-stream; charset=utf-8` and `Cache-Control: no-cache`.
 - Immediately pushes `event: status` with `{ id, labId, status, testVerdict, updatedAt }`.
 - Pushes updates as the worker transitions `queued -> judging -> judged` without client reload, and closes the stream once `status === "judged"`.
+
+## 8. Authenticated Identity (`GET /v1/me`)
+
+- **Auth:** Any valid bearer token (`admin`, `ta`, `student`, `observer`); `401 unauthenticated` (with `WWW-Authenticate: Bearer realm="leetkob"`) otherwise.
+- **Response:** `200 OK` with `{ id: number, role: "admin" | "ta" | "student" | "observer", classIds: number[] }`, where `classIds` lists the classes the `ta` teaches or the `student` belongs to in ascending order (`[]` for `admin` and `observer`).
+- **Purpose:** Lets the web UI and clients using custom `ACCESS.md` tokens resolve caller role and class membership without relying on token string prefixes.
+
+## 9. Early Lab Submission Window Close (`POST /v1/labs/{labId}/close`)
+
+- **Auth & ownership:** `ta` only (`401 unauthenticated` if missing/unknown token, `403 forbidden` for `student`, `admin`, `observer`). TA must teach `lab.classId` (`404 not-found` for invalid id, missing lab, or lab of another class).
+- **Precondition:** Lab is not yet published; otherwise `409 lab-published`.
+- **Effect:** Sets `lab.closesAt` to `min(lab.closesAt, now())` (idempotent if the lab has already closed) so the TA can close the submission window immediately before drawing the pass sample and publishing marks.
+- **Success:** `200 OK` with the updated Lab object (`{ id, classId, name, statement, closesAt }`).
+
+## 10. Read-Only `observer` Role Isolation
+
+- Tokens with role `observer` are restricted to read-only observability and identity endpoints (`/v1/ops/*`, `/v1/me`, `/v1/version`).
+- Calling lab or grading endpoints (`GET /v1/labs`, `GET /v1/labs/{labId}`, submission, review, publish, or appeal routes) as `observer` returns `403 forbidden`.
