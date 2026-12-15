@@ -9,6 +9,7 @@ export interface LoadTestConfig {
   waveWindowMs?: number;
   maxWaitMs?: number;
   pollMs?: number;
+  verbose?: boolean;
 }
 
 export interface LoadTestReport {

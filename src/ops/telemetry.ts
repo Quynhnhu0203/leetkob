@@ -54,6 +54,7 @@ export interface TelemetryOptions {
   webhookUrl?: string | undefined;
   maxLogs?: number | undefined;
   maxSpans?: number | undefined;
+  extraSecrets?: readonly string[] | undefined;
   now?: (() => Date) | undefined;
 }
 
@@ -66,10 +67,17 @@ const SECRET_VALUE_PATTERNS: ReadonlyArray<RegExp> = [
   /\btok-[A-Za-z0-9._-]+\b/g,
 ];
 
-export function redactString(input: string): string {
+export function redactString(input: string, extraSecrets?: readonly string[]): string {
   let out = input;
   for (const re of SECRET_VALUE_PATTERNS) {
     out = out.replace(re, "[REDACTED]");
+  }
+  if (extraSecrets) {
+    for (const secret of extraSecrets) {
+      if (secret.length >= 6 && out.includes(secret)) {
+        out = out.split(secret).join("[REDACTED]");
+      }
+    }
   }
   return out;
 }
@@ -78,19 +86,23 @@ export function redactString(input: string): string {
  * Recursively strips API keys, bearer tokens, raw prompts, source code, and student identity
  * fields so no secret or PII can ever land in readable observability logs or traces.
  */
-export function sanitizeForLog(value: unknown, depth = 0): unknown {
+export function sanitizeForLog(
+  value: unknown,
+  depth = 0,
+  extraSecrets?: readonly string[],
+): unknown {
   if (depth > 6) return "[TRUNCATED]";
   if (value === null || value === undefined) return value;
-  if (typeof value === "string") return redactString(value);
+  if (typeof value === "string") return redactString(value, extraSecrets);
   if (typeof value === "number" || typeof value === "boolean") return value;
-  if (Array.isArray(value)) return value.map((v) => sanitizeForLog(v, depth + 1));
+  if (Array.isArray(value)) return value.map((v) => sanitizeForLog(v, depth + 1, extraSecrets));
   if (typeof value === "object") {
     const clean: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (SENSITIVE_KEY_RE.test(k)) {
         clean[k] = "[REDACTED]";
       } else {
-        clean[k] = sanitizeForLog(v, depth + 1);
+        clean[k] = sanitizeForLog(v, depth + 1, extraSecrets);
       }
     }
     return clean;
@@ -202,6 +214,7 @@ export class TelemetryStore {
   private readonly spans: TraceSpan[] = [];
   private readonly alerts: AlertRecord[] = [];
   private readonly requests: RequestSample[] = [];
+  private readonly reqCounts = { status2xx: 0, status4xx: 0, status5xx: 0, other: 0 };
   private readonly judges: JudgeSample[] = [];
   private readonly modelCalls: ModelSample[] = [];
   private readonly verdictCounts = { pass: 0, violation: 0, unsure: 0 };
@@ -214,6 +227,7 @@ export class TelemetryStore {
   private readonly webhookUrl?: string | undefined;
   private readonly maxLogs: number;
   private readonly maxSpans: number;
+  private readonly extraSecrets: readonly string[];
   private readonly now: () => Date;
 
   private readonly firingRules = new Map<string, AlertRecord>();
@@ -228,10 +242,14 @@ export class TelemetryStore {
     this.webhookUrl = options.webhookUrl;
     this.maxLogs = options.maxLogs ?? 5_000;
     this.maxSpans = options.maxSpans ?? 10_000;
+    this.extraSecrets = (options.extraSecrets ?? [])
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 6);
     this.now = options.now ?? (() => new Date());
 
     if (this.dataDir) {
       this.loadJsonl();
+      this.loadMetrics();
     }
   }
 
@@ -263,11 +281,82 @@ export class TelemetryStore {
     loadFile<TraceSpan>("ops-traces.jsonl", this.spans, this.maxSpans);
     loadFile<AlertRecord>("ops-alerts.jsonl", this.alerts, 500);
     this.nextAlertSeq = this.alerts.length + 1;
+    for (const alert of this.alerts) {
+      if (alert.status === "firing") {
+        this.firingRules.set(alert.rule, alert);
+      } else if (alert.status === "resolved") {
+        this.firingRules.delete(alert.rule);
+      }
+    }
+  }
+
+  private persistMetrics(): void {
+    if (!this.dataDir) return;
+    try {
+      fs.mkdirSync(this.dataDir, { recursive: true });
+      const metricsPath = path.join(this.dataDir, "ops-metrics.json");
+      const tmp = `${metricsPath}.${process.pid}.tmp`;
+      const payload = {
+        reqCounts: this.reqCounts,
+        requests: this.requests.slice(-2_000),
+        judges: this.judges,
+        modelCalls: this.modelCalls,
+        verdictCounts: this.verdictCounts,
+      };
+      fs.writeFileSync(tmp, JSON.stringify(payload), "utf8");
+      fs.renameSync(tmp, metricsPath);
+    } catch {
+      // Non-fatal: keep serving metrics from memory
+    }
+  }
+
+  private loadMetrics(): void {
+    if (!this.dataDir) return;
+    const metricsPath = path.join(this.dataDir, "ops-metrics.json");
+    if (!fs.existsSync(metricsPath)) return;
+    try {
+      const raw = JSON.parse(fs.readFileSync(metricsPath, "utf8")) as {
+        reqCounts?: { status2xx?: number; status4xx?: number; status5xx?: number; other?: number };
+        requests?: RequestSample[];
+        judges?: JudgeSample[];
+        modelCalls?: ModelSample[];
+        verdictCounts?: { pass?: number; violation?: number; unsure?: number };
+      };
+      if (Array.isArray(raw.requests)) {
+        this.requests.push(...raw.requests.slice(-2_000));
+      }
+      if (raw.reqCounts) {
+        this.reqCounts.status2xx = raw.reqCounts.status2xx ?? 0;
+        this.reqCounts.status4xx = raw.reqCounts.status4xx ?? 0;
+        this.reqCounts.status5xx = raw.reqCounts.status5xx ?? 0;
+        this.reqCounts.other = raw.reqCounts.other ?? 0;
+      } else {
+        for (const r of this.requests) {
+          if (r.statusCode >= 500) this.reqCounts.status5xx++;
+          else if (r.statusCode >= 400) this.reqCounts.status4xx++;
+          else if (r.statusCode >= 200 && r.statusCode < 400) this.reqCounts.status2xx++;
+          else this.reqCounts.other++;
+        }
+      }
+      if (Array.isArray(raw.judges)) {
+        this.judges.push(...raw.judges.slice(-10_000));
+      }
+      if (Array.isArray(raw.modelCalls)) {
+        this.modelCalls.push(...raw.modelCalls.slice(-10_000));
+      }
+      if (raw.verdictCounts) {
+        this.verdictCounts.pass = raw.verdictCounts.pass ?? 0;
+        this.verdictCounts.violation = raw.verdictCounts.violation ?? 0;
+        this.verdictCounts.unsure = raw.verdictCounts.unsure ?? 0;
+      }
+    } catch {
+      // Ignore unreadable metrics snapshot on startup
+    }
   }
 
   log(entry: Omit<StructuredLogEntry, "time" | "id"> & { id?: string | undefined }): void {
     const cleanData = entry.data
-      ? (sanitizeForLog(entry.data) as Record<string, unknown>)
+      ? (sanitizeForLog(entry.data, 0, this.extraSecrets) as Record<string, unknown>)
       : undefined;
     const id =
       entry.id ??
@@ -282,7 +371,7 @@ export class TelemetryStore {
       submissionId: entry.submissionId,
       labId: entry.labId,
       traceId: entry.traceId,
-      event: redactString(entry.event),
+      event: redactString(entry.event, this.extraSecrets),
       data: cleanData,
     };
     this.logs.push(record);
@@ -292,7 +381,7 @@ export class TelemetryStore {
 
   recordSpan(span: Omit<TraceSpan, "durationMs"> & { durationMs?: number | undefined }): TraceSpan {
     const cleanAttrs = span.attributes
-      ? (sanitizeForLog(span.attributes) as Record<string, unknown>)
+      ? (sanitizeForLog(span.attributes, 0, this.extraSecrets) as Record<string, unknown>)
       : undefined;
     const full: TraceSpan = {
       ...span,
@@ -306,8 +395,13 @@ export class TelemetryStore {
   }
 
   recordRequest(statusCode: number, durationMs: number): void {
+    if (statusCode >= 500) this.reqCounts.status5xx++;
+    else if (statusCode >= 400) this.reqCounts.status4xx++;
+    else if (statusCode >= 200 && statusCode < 400) this.reqCounts.status2xx++;
+    else this.reqCounts.other++;
     this.requests.push({ atMs: this.now().getTime(), statusCode, durationMs });
-    if (this.requests.length > 20_000) this.requests.shift();
+    if (this.requests.length > 2_000) this.requests.shift();
+    this.persistMetrics();
   }
 
   recordJudgeCompletion(sample: {
@@ -329,12 +423,14 @@ export class TelemetryStore {
     for (const v of sample.verdicts) {
       this.verdictCounts[v.verdict]++;
     }
+    this.persistMetrics();
     this.evaluateSlo(0, sample.submissionId, sample.traceId);
   }
 
   recordModelCall(sample: Omit<ModelSample, "atMs">): void {
     this.modelCalls.push({ ...sample, atMs: this.now().getTime() });
     if (this.modelCalls.length > 10_000) this.modelCalls.shift();
+    this.persistMetrics();
   }
 
   evaluateSlo(
@@ -527,15 +623,10 @@ export class TelemetryStore {
 
     const fiveMinAgo = nowMs - 5 * 60_000;
     const recentReqs = this.requests.filter((r) => r.atMs >= fiveMinAgo);
-    let status2xx = 0;
-    let status4xx = 0;
-    let status5xx = 0;
-    for (const r of this.requests) {
-      if (r.statusCode >= 500) status5xx++;
-      else if (r.statusCode >= 400) status4xx++;
-      else if (r.statusCode >= 200 && r.statusCode < 400) status2xx++;
-    }
-    const reqTotal = this.requests.length;
+    const status2xx = this.reqCounts.status2xx;
+    const status4xx = this.reqCounts.status4xx;
+    const status5xx = this.reqCounts.status5xx;
+    const reqTotal = status2xx + status4xx + status5xx + this.reqCounts.other;
 
     const judgeDurations = this.judges.map((j) => j.judgeMs).sort((a, b) => a - b);
     const e2eDurations = this.judges.map((j) => j.endToEndMs).sort((a, b) => a - b);

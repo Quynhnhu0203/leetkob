@@ -133,7 +133,7 @@ export function renderAppHtml(version: AppVersionInfo = { commit: "dev" }): stri
       color: var(--muted);
       font-weight: 600;
     }
-    select, input[type="text"], input[type="number"], input[type="datetime-local"], textarea {
+    select, input[type="text"], input[type="password"], input[type="number"], input[type="datetime-local"], textarea {
       font-family: var(--font-sans);
       font-size: 0.875rem;
       color: var(--text);
@@ -489,13 +489,21 @@ export function renderAppHtml(version: AppVersionInfo = { commit: "dev" }): stri
       <div class="topbar-controls">
         <div class="control-group">
           <label for="userSelect">Sign in as</label>
-          <select id="userSelect" onchange="switchUser()">
+          <select id="userSelect" onchange="onPresetSelect()">
             <option value="tok-ta-a">ta_a &middot; TA (Class 1 &mdash; NMLT 23CTT1)</option>
             <option value="tok-ta-b">ta_b &middot; TA (Class 2 &mdash; NMLT 23CTT2)</option>
             <option value="tok-stu1">stu1 &middot; Student (Class 1)</option>
             <option value="tok-stu2">stu2 &middot; Student (Class 1)</option>
             <option value="tok-admin">admin &middot; Admin</option>
+            <option value="__custom__">Custom token (ACCESS.md)</option>
           </select>
+        </div>
+        <div class="control-group">
+          <label for="customTokenInput">ACCESS.md Token</label>
+          <div style="display:flex; gap:0.35rem;">
+            <input type="password" id="customTokenInput" placeholder="Paste bearer token..." style="width:155px;" />
+            <button type="button" class="btn btn-outline btn-sm" onclick="applyCustomToken()">Sign In</button>
+          </div>
         </div>
         <div class="control-group">
           <label for="labSelect">Active Lab</label>
@@ -531,7 +539,10 @@ export function renderAppHtml(version: AppVersionInfo = { commit: "dev" }): stri
             <div class="kpi-label">Publication Gate (<a href="https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-12" target="_blank" rel="noopener">FAQ-12</a>)</div>
             <div id="publishStatus" class="kpi-sub" style="margin-top:0.3rem;">Ready after close &amp; 0 pending reviews.</div>
           </div>
-          <button onclick="publishLab()" class="btn btn-primary btn-sm" style="margin-top:0.6rem; width:100%;">Publish Lab Marks</button>
+          <div style="display:flex; gap:0.4rem; margin-top:0.6rem;">
+            <button id="closeLabNowBtn" type="button" onclick="closeLabNow()" class="btn btn-outline btn-sm" style="flex:1;">Close Now</button>
+            <button type="button" onclick="publishLab()" class="btn btn-primary btn-sm" style="flex:1;">Publish Marks</button>
+          </div>
         </div>
       </div>
 
@@ -658,6 +669,33 @@ export function renderAppHtml(version: AppVersionInfo = { commit: "dev" }): stri
               <p class="muted"><em>No submissions yet.</em></p>
             </div>
           </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Submit Appeal by Submission ID (<a href="https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-13" target="_blank" rel="noopener">FAQ-13</a> / <a href="https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-14" target="_blank" rel="noopener">FAQ-14</a>)</h3>
+                <div class="muted">Appeal a deducted constraint on your published submission. Early appeals before Publish (<code>409</code>) and cross-student appeals (<code>404</code>) are refused by contract.</div>
+              </div>
+            </div>
+            <div class="form-grid-3">
+              <div class="field" style="margin-bottom:0;">
+                <label for="directAppealSubId">Submission ID</label>
+                <input type="number" id="directAppealSubId" min="1" step="1" placeholder="e.g. 101" />
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <label for="directAppealConstraintId">Constraint ID</label>
+                <input type="text" id="directAppealConstraintId" placeholder="e.g. C1" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="directAppealReason">Explanation (at least one sentence)</label>
+              <textarea id="directAppealReason" rows="2" placeholder="Explain why your code satisfies this constraint..."></textarea>
+            </div>
+            <div style="display:flex; align-items:center; gap:0.75rem; flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline btn-sm" onclick="submitDirectAppeal()">Submit Appeal Request</button>
+              <div id="directAppealStatus" class="muted"></div>
+            </div>
+          </div>
         </div>
 
         <!-- Right: Code Editor + Real-time SSE Judge Pipeline -->
@@ -680,6 +718,13 @@ export function renderAppHtml(version: AppVersionInfo = { commit: "dev" }): stri
           <div id="submissionResult"></div>
         </div>
       </div>
+    </div>
+
+    <!-- OBSERVER / AUTH STATUS BANNER -->
+    <div id="observerSection" class="card" style="display:none;">
+      <h3 class="card-title" id="observerBannerTitle">Read-Only Observer Session</h3>
+      <p class="muted" id="observerBannerBody" style="margin:0.5rem 0 0.9rem 0;"></p>
+      <a href="/ops" class="btn btn-primary btn-sm">Open Observability Console (/ops)</a>
     </div>
   </main>
 
@@ -712,8 +757,8 @@ ${CLIENT_HELPERS}
     const POLL_INTERVAL_MS = 800;
     const POLL_MAX_ATTEMPTS = 150;
     let activeToken = 'tok-ta-a';
+    let currentUser = { id: 10, role: 'ta', classIds: [1] };
     let currentLabId = null;
-    const DEMO_CLASS_BY_TOKEN = { 'tok-ta-a': 1, 'tok-ta-b': 2 };
     let chosenTests = null;
 
     // Theme persistence
@@ -827,28 +872,93 @@ ${CLIENT_HELPERS}
     async function selectLab() {
       const val = Number(document.getElementById('labSelect').value);
       currentLabId = Number.isInteger(val) && val > 0 ? val : null;
-      const isTa = activeToken.startsWith('tok-ta') || activeToken === 'tok-admin';
+      const isTa = currentUser.role === 'ta' || currentUser.role === 'admin';
       if (isTa) {
         await Promise.all([fetchReviewQueue(), fetchAppealsQueue()]);
-      } else {
+      } else if (currentUser.role === 'student') {
         await Promise.all([loadSelectedLabDetails(), fetchMySubmissions()]);
       }
     }
 
-    async function switchUser() {
-      activeToken = document.getElementById('userSelect').value;
-      const isTa = activeToken.startsWith('tok-ta') || activeToken === 'tok-admin';
+    function onPresetSelect() {
+      const val = document.getElementById('userSelect').value;
+      if (val === '__custom__') {
+        document.getElementById('customTokenInput').focus();
+        return;
+      }
+      sessionStorage.removeItem('leetkob_custom_token');
+      document.getElementById('customTokenInput').value = '';
+      switchUser(val);
+    }
+
+    function applyCustomToken() {
+      const tok = document.getElementById('customTokenInput').value.trim();
+      if (!tok) {
+        showToast('Paste a bearer token from ACCESS.md first.', 'err');
+        return;
+      }
+      sessionStorage.setItem('leetkob_custom_token', tok);
+      document.getElementById('userSelect').value = '__custom__';
+      switchUser(tok);
+    }
+
+    async function switchUser(overrideToken) {
+      const storedCustom = sessionStorage.getItem('leetkob_custom_token');
+      if (overrideToken) {
+        activeToken = overrideToken;
+      } else if (storedCustom) {
+        activeToken = storedCustom;
+        document.getElementById('userSelect').value = '__custom__';
+        document.getElementById('customTokenInput').value = storedCustom;
+      } else {
+        activeToken = document.getElementById('userSelect').value;
+      }
+
+      let meRes;
+      try {
+        meRes = await fetch('/v1/me', { headers: { 'Authorization': 'Bearer ' + activeToken } });
+      } catch (err) {
+        showToast('Network error while checking /v1/me.', 'err');
+        return;
+      }
+
+      if (!meRes.ok) {
+        document.getElementById('taSection').style.display = 'none';
+        document.getElementById('studentSection').style.display = 'none';
+        document.getElementById('observerSection').style.display = 'block';
+        document.getElementById('observerBannerTitle').textContent = 'Authentication Failed (HTTP ' + meRes.status + ')';
+        document.getElementById('observerBannerBody').textContent = 'The current bearer token was rejected. Paste a valid role token from ACCESS.md above.';
+        showToast('Authentication failed (401). Check your bearer token.', 'err');
+        return;
+      }
+
+      currentUser = await meRes.json();
+      const isTa = currentUser.role === 'ta' || currentUser.role === 'admin';
+      const isStudent = currentUser.role === 'student';
+      const isObserver = currentUser.role === 'observer';
+
       document.getElementById('taSection').style.display = isTa ? 'block' : 'none';
-      document.getElementById('studentSection').style.display = isTa ? 'none' : 'block';
+      document.getElementById('studentSection').style.display = isStudent ? 'block' : 'none';
+      document.getElementById('observerSection').style.display = isObserver ? 'block' : 'none';
+
+      if (isObserver) {
+        document.getElementById('labSelect').innerHTML = '<option value="">(Observer read-only)</option>';
+        document.getElementById('observerBannerTitle').textContent = 'Read-Only Observer (#' + currentUser.id + ')';
+        document.getElementById('observerBannerBody').textContent = 'Observer tokens are strictly isolated from lab & grading endpoints (403). Use /ops to inspect logs, traces, metrics, and SLO alerts.';
+        return;
+      }
 
       await refreshLabs();
+      const clsList = currentUser.classIds || [];
       if (isTa) {
-        const demoClass = DEMO_CLASS_BY_TOKEN[activeToken];
-        document.getElementById('taClassLabel').innerText = demoClass ? 'Class ' + demoClass : 'All Classes';
-        document.getElementById('labClassId').value = demoClass ? String(demoClass) : '';
+        document.getElementById('taClassLabel').innerText = clsList.length
+          ? 'Class ' + clsList.join(', ')
+          : 'All Classes (Admin)';
+        document.getElementById('labClassId').value = clsList.length ? String(clsList[0]) : '';
         await Promise.all([fetchReviewQueue(), fetchAppealsQueue()]);
-      } else {
-        document.getElementById('studentUserLabel').innerText = activeToken === 'tok-stu1' ? 'stu1' : 'stu2';
+      } else if (isStudent) {
+        document.getElementById('studentUserLabel').innerText =
+          'Student #' + currentUser.id + (clsList.length ? ' \u00b7 Class ' + clsList.join(', ') : '');
         await Promise.all([loadSelectedLabDetails(), fetchMySubmissions()]);
       }
     }
@@ -1180,6 +1290,33 @@ ${CLIENT_HELPERS}
       await fetchMySubmissions();
     }
 
+    async function submitDirectAppeal() {
+      const statusEl = document.getElementById('directAppealStatus');
+      const subId = document.getElementById('directAppealSubId').value.trim();
+      const constraintId = document.getElementById('directAppealConstraintId').value.trim();
+      const reason = document.getElementById('directAppealReason').value.trim();
+      if (!subId || !constraintId || !reason) {
+        statusEl.innerHTML = '<span style="color:var(--red);">Enter Submission ID, Constraint ID, and an explanation.</span>';
+        return;
+      }
+      const res = await fetch('/v1/submissions/' + encodeURIComponent(subId) + '/appeals', {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + activeToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ constraintId, reason })
+      });
+      let data = {};
+      try { data = await res.json(); } catch (err) { /* ignore */ }
+      if (!res.ok) {
+        const msg = 'HTTP ' + res.status + ' (' + (data.title || 'Refused') + '): ' + (data.detail || '');
+        statusEl.innerHTML = '<span style="color:var(--red); font-weight:600;">' + escapeHtml(msg) + '</span>';
+        showToast(msg, 'err');
+        return;
+      }
+      statusEl.innerHTML = '<span style="color:var(--green); font-weight:600;">&#10003; Appeal #' + escapeHtml(data.id) + ' created (' + escapeHtml(data.status) + ').</span>';
+      showToast('Appeal #' + data.id + ' submitted.', 'ok');
+      await fetchMySubmissions();
+    }
+
     async function fetchReviewQueue() {
       const el = document.getElementById('reviewQueueContainer');
       if (currentLabId === null) {
@@ -1390,6 +1527,27 @@ ${CLIENT_HELPERS}
       }
       showToast('Confirmed #' + subId + ' ' + constrId + ' (' + verdict + ').', 'ok');
       await fetchReviewQueue();
+    }
+
+    async function closeLabNow() {
+      if (currentLabId === null) {
+        showToast('No lab selected to close.', 'err');
+        return;
+      }
+      const res = await fetch('/v1/labs/' + currentLabId + '/close', {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + activeToken }
+      });
+      let data = {};
+      try { data = await res.json(); } catch (err) { /* ignore */ }
+      if (res.ok) {
+        document.getElementById('publishStatus').innerHTML = '<span style="color:var(--blue); font-weight:600;">Submission window closed. Review remaining verdicts, then Publish.</span>';
+        showToast('Lab #' + currentLabId + ' submission window closed.', 'ok');
+        await fetchReviewQueue();
+      } else {
+        document.getElementById('publishStatus').innerHTML = '<span style="color:var(--red);">' + escapeHtml(data.detail || data.title || ('HTTP ' + res.status)) + '</span>';
+        showToast('Close refused: ' + (data.detail || data.title || res.status), 'err');
+      }
     }
 
     async function publishLab() {

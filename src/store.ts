@@ -161,8 +161,10 @@ export function computePublishedMark(
  */
 export interface Store {
   userByToken(token: string): Promise<User | undefined>;
+  classIdsForUser(user: User): Promise<number[]>;
   lab(labId: number): Promise<Lab | undefined>;
   listLabsForUser(user: User): Promise<Lab[]>;
+  closeLab(labId: number, now: Date): Promise<Lab | undefined>;
   isTaOfClass(userId: number, classId: number): Promise<boolean>;
   isStudentOfClass(userId: number, classId: number): Promise<boolean>;
   publication(labId: number): Promise<Publication | undefined>;
@@ -438,8 +440,36 @@ export class InMemoryStore implements Store {
     return Promise.resolve(this.users.get(token));
   }
 
+  classIdsForUser(user: User): Promise<number[]> {
+    if (user.role === "ta") {
+      const ids: number[] = [];
+      for (const [classId, tas] of this.classTas.entries()) {
+        if (tas.has(user.id)) ids.push(classId);
+      }
+      return Promise.resolve(ids.sort((a, b) => a - b));
+    }
+    if (user.role === "student") {
+      const ids: number[] = [];
+      for (const [classId, students] of this.classStudents.entries()) {
+        if (students.has(user.id)) ids.push(classId);
+      }
+      return Promise.resolve(ids.sort((a, b) => a - b));
+    }
+    return Promise.resolve([]);
+  }
+
   lab(labId: number): Promise<Lab | undefined> {
     return Promise.resolve(this.labs.get(labId));
+  }
+
+  closeLab(labId: number, now: Date): Promise<Lab | undefined> {
+    const lab = this.labs.get(labId);
+    if (!lab) return Promise.resolve(undefined);
+    if (lab.closesAt.getTime() > now.getTime()) {
+      lab.closesAt = new Date(now.getTime());
+      this.persist();
+    }
+    return Promise.resolve({ ...lab });
   }
 
   listLabsForUser(user: User): Promise<Lab[]> {

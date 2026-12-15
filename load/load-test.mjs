@@ -220,6 +220,10 @@ export async function runLoadTest(config = {}) {
   // 4. Wait until every accepted submission reaches a final judge result
   const deadlineMs = waveStartMs + maxWaitMs;
   const pending = new Map(acceptedSubs.map((s) => [s.submissionId, s]));
+  const logProgress = Boolean(
+    config.verbose ?? (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]),
+  );
+  let lastProgressLogMs = Date.now();
 
   while (pending.size > 0 && Date.now() < deadlineMs) {
     const batch = Array.from(pending.values());
@@ -239,6 +243,14 @@ export async function runLoadTest(config = {}) {
         }
       }),
     );
+    if (logProgress && Date.now() - lastProgressLogMs >= 5000) {
+      const elapsedSec = ((Date.now() - waveStartMs) / 1000).toFixed(1);
+      const doneCount = acceptedSubs.length - pending.size;
+      console.log(
+        `[drain +${elapsedSec}s] judged ${doneCount}/${acceptedSubs.length} (pending: ${pending.size})`,
+      );
+      lastProgressLogMs = Date.now();
+    }
     if (pending.size > 0) await sleep(pollMs);
   }
 

@@ -25,7 +25,7 @@ services:
       - REQUIRE_DOCKER=1
       - TMPDIR=/tmp/leetkob-sandbox
       - DATA_DIR=/data
-      - JUDGE_CONCURRENCY=${JUDGE_CONCURRENCY:-3}
+      - JUDGE_CONCURRENCY=${JUDGE_CONCURRENCY:-4}
     volumes:
       # App spawns isolated sibling sandbox containers sharing only the ephemeral staging root;
       # student containers NEVER receive docker.sock, host root, or .env

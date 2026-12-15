@@ -20,22 +20,25 @@ try {
 const port = Number(process.env.PORT || 3000);
 const rawTimeout = Number(process.env.LLM_TIMEOUT_MS || 25000);
 const llmTimeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 25000;
-const rawConcurrency = Number(process.env.JUDGE_CONCURRENCY || 3);
+const rawConcurrency = Number(process.env.JUDGE_CONCURRENCY || 4);
 const judgeConcurrency =
-  Number.isFinite(rawConcurrency) && rawConcurrency >= 1 ? rawConcurrency : 3;
+  Number.isFinite(rawConcurrency) && rawConcurrency >= 1 ? rawConcurrency : 4;
 const rawSloMs = Number(process.env.SLO_JUDGE_MS || 60000);
 const sloJudgeMs = Number.isFinite(rawSloMs) && rawSloMs > 0 ? rawSloMs : 60000;
 
 const dataDir = process.env.DATA_DIR?.trim();
 const version = getAppVersion(process.env);
+const deploymentSeed = buildDeploymentSeed(process.env);
+const configuredTokens = (deploymentSeed.users ?? []).map((u) => u.token);
 const telemetry = new TelemetryStore({
   dataDir,
   sloJudgeMs,
   webhookUrl: process.env.ALERT_WEBHOOK_URL?.trim() || undefined,
+  extraSecrets: configuredTokens,
 });
 
 // Accounts and classes only: every lab is created by a TA through the product.
-const store = new InMemoryStore(buildDeploymentSeed(process.env), {
+const store = new InMemoryStore(deploymentSeed, {
   snapshotPath: dataDir ? path.join(dataDir, "state.json") : undefined,
 });
 const queue = new InMemorySubmissionQueue();
