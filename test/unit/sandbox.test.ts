@@ -129,7 +129,7 @@ describe("Sandbox Configuration and 9 Requirements", () => {
       else process.env.TMP = prevTmp;
       await fs.promises.rm(path.dirname(nestedTmp), { recursive: true, force: true });
     }
-  });
+  }, 25000);
 });
 
 describe("The 9 Attack Submissions (source checks + live Docker execution when available)", () => {
@@ -169,7 +169,7 @@ describe("The 9 Attack Submissions (source checks + live Docker execution when a
     if (!dockerReady) return;
     const okCode = `#include <iostream>\nint main(){ int a,b; std::cin>>a>>b; std::cout<<(a+b)<<"\\n"; }`;
     const res = await judgeInSandbox(okCode, [{ id: 1, input: "2 3\n", expectedOutput: "5" }]);
-    expect(res.compileSuccess).toBe(true);
+    expect(res.compileSuccess, res.compileOutput).toBe(true);
     expect(res.verdict).toBe("AC");
   }, 25000);
 

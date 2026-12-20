@@ -315,15 +315,19 @@ export async function judgeInSandbox(
         command: ["g++", "-std=c++17", "-O2", "-o", "solution", "solution.cpp"],
       });
 
+      let needsCleanup = true;
       try {
         const res = await runProcessLimited("docker", dockerCompileArgs, {
           timeoutMs: 15000,
           maxOutputBytes: mergedLimits.maxOutputBytes,
         });
+        needsCleanup = res.timedOut || res.outputLimitExceeded || res.exitCode === null;
         compileSuccess = !res.timedOut && !res.outputLimitExceeded && res.exitCode === 0;
         compileOutput = res.timedOut ? "Compilation timed out." : res.stderr || res.stdout;
       } finally {
-        await removeContainer(compileContainerName);
+        if (needsCleanup) {
+          await removeContainer(compileContainerName);
+        }
       }
     } else {
       try {
