@@ -232,3 +232,56 @@ During PR #23, our first `src/model/prompt.ts` edit added a heavy "if borderline
 ### #26 — Default `$0.20`/lab worst-case reservation vs multi-solution CI and held-out runs (Changed)
 
 Guardrail 4 (`src/reviewer/budget.ts`) reserves the worst-case cost per call (`~$0.017` at `unknown-model` rates with 2,000 output tokens) before calling the model, defaulting to `$0.20`/lab. On a problem with 10+ solutions or retries, `$0.20` can be exhausted mid-problem, turning later solutions `unsure` and failing the `<= 20%` unsure threshold. We kept `0.20` as the safe default for the live server (`.env.example`) so a student cannot spam a single lab's budget, while explicitly setting `LLM_COST_CAP_USD_PER_LAB=5` in CI (`eval-gate`) and `marking.env` for batch dataset runs.
+
+## PA#5 — Final build, running and observed
+
+### Tools
+
+| Tool                                              | Used for                                                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Antigravity / Gemini                              | Appeals contract & implementation (`docs/contract/appeals.md`, `src/routes/appeals.ts`), SSE real-time status, `/v1/version`, disk snapshot persistence, `/ops` observability console (`src/ops/telemetry.ts`, `src/routes/ops.ts`, `src/ui/ops-html.ts`), `load/` 80-submission container + worker pool concurrency, post-mortem, and PA#5 docs |
+| Google Gemini API (`gemini-3.8-flash` + fallback) | Production semantic constraint reviews on deployed server behind per-lab USD cost cap (`LabBudget`)                                                                                                                                                                                                                                              |
+| Docker & Azure VM (`japaneast`)                   | Running `docker-compose.yml` (`app` + `leetkob-sandbox:latest` with all 9 §5 minimums enabled + `leetkob-data` volume) and executing the standalone `leetkob-load` container                                                                                                                                                                     |
+| Vitest / ESLint / Prettier / GitHub Actions CI    | Contract-first red/green verification (`appeals.contract.test.ts`, `observability.test.ts`, `load-and-pool.test.ts`, `version-and-persistence.test.ts`)                                                                                                                                                                                          |
+
+### Production Model & Cost of One Lab
+
+- **Production model:** `gemini-3.8-flash` primary with automatic per-attempt fallback chain `gemini-3.6-flash` → `gemini-3-flash-preview` → `gemini-flash-lite-latest`, capped by `LLM_COST_CAP_USD_PER_LAB=$0.20`.
+- **Measured cost (pre-live-load baseline from PA#4 metrics; update with exact `/v1/ops/dashboard` reading after running `leetkob-load` on Azure):**
+  - Measured across `39` real semantic calls on `eval/` (PA#4 Run 1): `$0.099725` (`~$0.00256/call`).
+  - For an 80-submission lab (`~80` semantic calls if all compile & pass tests): uncapped paid-tier equivalent is `~$0.205`, bounded strictly at **`<= $0.20/lab`** by `LabBudget` (which cleanly marks excess calls `unsure` with `cost_cap` detail rather than overspending; actual cash spend on free-tier AI Studio project without billing is `$0.00`).
+  - _Pending update before final `pa5` tag:_ record the exact `modelCostUsd` and `modelCalls` read from `/v1/ops/dashboard` during the live 80-submission Azure load test in both `load/RESULT.md` and this section.
+
+### Changed / Rejected
+
+### #27 — Fake model fixture in `appeals.contract.test.ts` rejected by Guardrail 1 (Changed)
+
+When authoring the red contract test for PA#5 Criterion 2 (`6dae98c`), the assistant initialized `FakeModelClient` with an array of objects using a `verdicts` key instead of a responder function returning `{"results":[...]}`. Running `vitest` immediately showed `totalDeduction` = `3` instead of `7`: `reviewSubmission` caught the `TypeError` / schema mismatch and downgraded `C2` to `unsure`. We fixed the test fixture to match `FakeModelClient`'s `FakeResponder` signature and `src/reviewer/schema.ts` without touching any assertion, turning all 3 PA#5 walkthrough tests green (`4dbd80d`).
+
+### #28 — `load/load-test.mjs` and `.d.ts` rejected by ESLint project service under NodeNext (Changed)
+
+The assistant initially created `load/load-test.d.ts` without registering `load/**/*.mjs` in `eslint.config.js` or `tsconfig.json`. Running `npm run lint` failed with 19 errors (`was not found by the project service` and unresolved `runLoadTest` imports because `moduleResolution: "NodeNext"` pairs `.mjs` with `.d.mts`, not `.d.ts`). We added `"load/**/*.mjs"` to `eslint.config.js`'s Node script override, renamed the declaration file to `load/load-test.d.mts`, and added it to `tsconfig.json` `include`, making `eslint`, `tsc --noEmit`, and the 80-submission test pass cleanly (`3dd4b1b`).
+
+### #29 — Unsanitized object stringification & SSE timer lint failures (Changed)
+
+In `src/ops/telemetry.ts`, the assistant's fallback `String(value)` in `sanitizeForLog` was caught by `@typescript-eslint/no-base-to-string`, and `let keepalive` in `src/routes/submissions.ts` was caught by `prefer-const` (plus redundant `as` assertions in `src/routes/appeals.ts`). We replaced the fallback with `"[UNSERIALIZABLE]"`, hoisted `const keepalive` before `cleanup()`, and removed redundant casts so `npm run check` passed with zero warnings.
+
+### #30 — Rejected 4-container Grafana/Loki/Tempo/Prometheus stack on small Azure VM (Rejected)
+
+The assistant considered adding Grafana, Loki, Tempo, and Prometheus containers to `docker-compose.yml`. We rejected that for our Azure VM because 4 extra observability services consume ~1.5–2.5 GB RAM and compete directly with the 80 concurrent Docker sandbox containers required by Criterion 4. Instead, we built a lightweight, read-only `/ops` observability console + `/v1/ops/*` JSON/Prometheus endpoints backed by redacted JSONL files in the `/data` volume (`568d618`), staying within the rubric's explicit allowance (_"or pages you built"_) while keeping memory headroom for Docker sandboxes.
+
+### #31 — Hardcoded `/ui` demo tokens, non-persisted `/ops` counters, and corrupted working-tree UI merge caught in audit (Changed)
+
+A pre-deployment rubric audit on `feature/pa5-final-build` caught four issues:
+
+1. **Corrupted uncommitted UI working tree:** `git diff` revealed an external editor save had interleaved old Pico HTML with the new `9022830` UI in `src/ui/html.ts` and `src/ui/ops-html.ts` (duplicate `<html>` document and duplicate `const a` declaration that failed `new Script()`). Restored clean `9022830` state via `git checkout --`.
+2. **Hardcoded demo tokens & missing browser controls for Walkthrough Steps 2, 3 & 6:** `/ui` hardcoded `tok-ta-a..tok-admin` and inferred roles via `activeToken.startsWith('tok-ta')`, breaking sign-in when production uses custom private tokens in `ACCESS.md`. Moreover, `/ui` hid appeal inputs before Publish (preventing browser demonstration of Step 2's `409 lab-not-published` and Step 6's cross-student `404`), and newly created labs stayed open for 24h (`409 lab-still-open` on Publish). Following `CLAUDE.md`, we updated `docs/contract/appeals.md` v1.1 first (`3bb98fe`), added red tests (`a7f1d7a`), and implemented `GET /v1/me`, `POST /v1/labs/:labId/close` (`Close Now` button), a custom `ACCESS.md` token login input, and a direct `Submit Appeal by Submission ID` card (`9d1e909`).
+3. **Non-persisted `/ops` aggregate metrics & custom token redaction:** `TelemetryStore` persisted `ops-*.jsonl` logs/traces/alerts to `/data` but kept `requests`, `judges`, `modelCalls`, and `verdictCounts` only in RAM (resetting dashboard spend and p50/p95 to `0` on container restart), and `redactString` only scrubbed `tok-*` prefixes while `GET /v1/labs` did not reject `observer` tokens with `403`. Added atomic `ops-metrics.json` persistence, `extraSecrets` scrubbing for all configured `ACCESS.md` tokens, and `403 forbidden` isolation for `observer` on lab routes (`9d1e909`).
+
+### #32 — Alert history vs. structured log millisecond clock drift caught by `observability.test.ts` (Changed)
+
+Running the full parallel Vitest suite failed `test/unit/observability.test.ts:184` (`expected '2026-12-15T15:04:43.415Z' to be '2026-12-15T15:04:43.414Z'`). `TelemetryStore.updateAlertState` called `this.now().toISOString()` once when building `AlertRecord` (`...43.414Z`), wrote `ops-alerts.jsonl`, and then called `this.log(...)` which invoked `this.now().toISOString()` a second time across a millisecond boundary (`...43.415Z`) — violating Criterion 3's requirement that alert history timestamps match the structured logs. Without touching the test assertion, we updated `updateAlertState` to capture `const eventTime = this.now().toISOString()` once and pass it to both `AlertRecord` and `this.log({ time: eventTime, ... })`.
+
+### #33 — Cold-start Docker timeout in `nested TMPDIR` leaked `process.env.TMPDIR` into `baseline` compile test (Fixed)
+
+On the PA#5 PR's `sandbox` CI job (commit `4225e18`, where `leetkob-sandbox:latest` is built and `--pull=never` is active), `test/unit/sandbox.test.ts` failed with two linked errors: `creates nested TMPDIR directory...` timed out at Vitest's 5000ms default, and the immediately following `baseline compliant C++ solution` failed with `compileSuccess: false`, while all 9 attack tests passed. Tracing the lifecycle showed a cascading race condition: `nested TMPDIR` was the very first test to cold-start `leetkob-sandbox:latest` + `g++` (plus a redundant `docker rm -f` even when `--rm` exited normally) and was the only Docker-invoking test in the file missing the `25000ms` timeout. When Vitest aborted it at 5s, its `finally` block had not yet restored `process.env.TMPDIR`, so `baseline` staged `solution.cpp` inside `nestedTmp` just before the delayed `finally` deleted `nestedTmp` mid-compile. We skipped redundant `docker rm -f` after clean `--rm` compiles in `src/sandbox/runner.ts`, aligned `nested TMPDIR` to the same `25000ms` timeout used by the other 10 Docker tests without loosening any assertion, and surfaced `compileOutput` on `baseline`'s assertion for diagnostics.

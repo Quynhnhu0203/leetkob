@@ -27,6 +27,32 @@ export interface ReviewInput {
   code: string;
 }
 
+export interface ReviewTelemetryHooks {
+  onHardRulesDone?:
+    | ((info: {
+        startTimeMs: number;
+        endTimeMs: number;
+        decidedCount: number;
+        semanticCount: number;
+      }) => void)
+    | undefined;
+  onModelCallDone?:
+    | ((info: {
+        startTimeMs: number;
+        endTimeMs: number;
+        model: string;
+        requestId?: string | undefined;
+        promptTokens: number;
+        candidatesTokens: number;
+        totalTokens: number;
+        costUsd: number;
+        error: boolean;
+        timeout: boolean;
+        skippedReason?: string | undefined;
+      }) => void)
+    | undefined;
+}
+
 export interface ReviewOptions {
   /** null means the model is off: every semantic constraint becomes unsure. */
   model: ModelClient | null;
@@ -36,6 +62,8 @@ export interface ReviewOptions {
   timeoutMs?: number | undefined;
   /** The per-lab cost cap; the server and the checker always pass one. */
   budget?: LabBudget | undefined;
+  /** Optional observability hooks for span/metric emission. */
+  telemetry?: ReviewTelemetryHooks | undefined;
 }
 
 export const DEFAULT_TIMEOUT_MS = 60_000;
@@ -80,6 +108,7 @@ export async function reviewSubmission(
   const decided = new Map<string, ReviewVerdict>();
   const semantic: Constraint[] = [];
 
+  const hardStart = Date.now();
   for (const c of input.constraints) {
     const hard = checkHardRule(input.code, c.text);
     if (hard.isBanList && hard.verdict) {
@@ -93,6 +122,12 @@ export async function reviewSubmission(
       semantic.push(c);
     }
   }
+  options.telemetry?.onHardRulesDone?.({
+    startTimeMs: hardStart,
+    endTimeMs: Date.now(),
+    decidedCount: decided.size,
+    semanticCount: semantic.length,
+  });
 
   if (semantic.length > 0) {
     for (const v of await judgeSemantic(input, semantic, options)) decided.set(v.constraintId, v);
@@ -106,6 +141,19 @@ async function judgeSemantic(
   options: ReviewOptions,
 ): Promise<ReviewVerdict[]> {
   if (!options.model) {
+    const t = Date.now();
+    options.telemetry?.onModelCallDone?.({
+      startTimeMs: t,
+      endTimeMs: t,
+      model: "model_off",
+      promptTokens: 0,
+      candidatesTokens: 0,
+      totalTokens: 0,
+      costUsd: 0,
+      error: false,
+      timeout: false,
+      skippedReason: "model_off",
+    });
     return semantic.map((c) =>
       unsure(c, "model_off", "The model is switched off; this constraint needs a human."),
     );
@@ -124,6 +172,19 @@ async function judgeSemantic(
   if (budget) {
     const r = budget.reserve(labId, buildModelPrompt(request));
     if (r === undefined) {
+      const t = Date.now();
+      options.telemetry?.onModelCallDone?.({
+        startTimeMs: t,
+        endTimeMs: t,
+        model: "cost_cap",
+        promptTokens: 0,
+        candidatesTokens: 0,
+        totalTokens: 0,
+        costUsd: 0,
+        error: false,
+        timeout: false,
+        skippedReason: "cost_cap",
+      });
       const detail =
         `Cost cap for this lab reached: $${budget.spentUsd(labId).toFixed(4)} of ` +
         `$${budget.capUsd.toFixed(2)} spent, so the model was not called. Review this ` +
@@ -135,6 +196,7 @@ async function judgeSemantic(
 
   let text: string;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const callStart = Date.now();
   try {
     // Guardrail 3: timeout. The deadline is ours; it does not rely on the client giving up.
     const reply = await withDeadline(
@@ -142,6 +204,18 @@ async function judgeSemantic(
       timeoutMs,
     );
     budget?.settle(labId, reserved, reply.costUsd);
+    options.telemetry?.onModelCallDone?.({
+      startTimeMs: callStart,
+      endTimeMs: Date.now(),
+      model: reply.model,
+      requestId: reply.requestId,
+      promptTokens: reply.promptTokens ?? 0,
+      candidatesTokens: reply.candidatesTokens ?? 0,
+      totalTokens: reply.totalTokens ?? (reply.promptTokens ?? 0) + (reply.candidatesTokens ?? 0),
+      costUsd: reply.costUsd,
+      error: false,
+      timeout: false,
+    });
     text = reply.text;
   } catch (err) {
     const isTimeout = err instanceof ModelCallError && err.kind === "timeout";
@@ -149,6 +223,17 @@ async function judgeSemantic(
     if (err instanceof ModelCallError && (err.kind === "http" || err.kind === "no_key")) {
       budget?.settle(labId, reserved, 0);
     }
+    options.telemetry?.onModelCallDone?.({
+      startTimeMs: callStart,
+      endTimeMs: Date.now(),
+      model: "error",
+      promptTokens: 0,
+      candidatesTokens: 0,
+      totalTokens: 0,
+      costUsd: 0,
+      error: true,
+      timeout: isTimeout,
+    });
     return semantic.map((c) =>
       isTimeout
         ? unsure(c, "timeout", `The model did not answer within ${timeoutMs / 1000} s.`)

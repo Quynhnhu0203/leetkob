@@ -1,8 +1,9 @@
 import type { FastifyInstance } from "fastify";
 import { sendProblem } from "../problems.js";
 import { authenticate } from "../auth.js";
-import type { Store } from "../store.js";
+import { computePublishedMark, MAX_MARK, type Store, type Submission } from "../store.js";
 import type { SubmissionQueue } from "../queue/queue.js";
+import { newSpanId, newTraceId, type TelemetryStore } from "../ops/telemetry.js";
 
 type LabParams = { Params: { labId: string } };
 type SubmissionParams = { Params: { submissionId: string } };
@@ -21,9 +22,11 @@ export function registerSubmissionRoutes(
   store: Store,
   queue: SubmissionQueue,
   now: () => Date = () => new Date(),
+  telemetry?: TelemetryStore,
 ): void {
   // POST /v1/labs/:labId/submissions — Student submits C++ code onto the queue
   app.post<LabParams>("/v1/labs/:labId/submissions", async (req, reply) => {
+    const httpStartMs = Date.now();
     const user = await authenticate(req, store);
     if (!user) {
       void reply.header("WWW-Authenticate", 'Bearer realm="leetkob"');
@@ -34,6 +37,10 @@ export function registerSubmissionRoutes(
     const lab = labId === undefined ? undefined : await store.lab(labId);
     if (!lab) {
       return sendProblem(reply, "not-found", "Lab not found.");
+    }
+
+    if (user.role === "observer") {
+      return sendProblem(reply, "forbidden", "Observer role is read-only on /v1/ops.");
     }
 
     if (user.role === "student" && !(await store.isStudentOfClass(user.id, lab.classId))) {
@@ -69,22 +76,61 @@ export function registerSubmissionRoutes(
       );
     }
 
-    const sub = await store.createSubmission({
+    const rawIdemKey = req.headers["idempotency-key"];
+    const idempotencyKey =
+      typeof rawIdemKey === "string" && rawIdemKey.trim().length > 0
+        ? rawIdemKey.trim().slice(0, 128)
+        : undefined;
+
+    const { submission: sub, created } = await store.createSubmissionIdempotent({
       labId: lab.id,
       studentId: user.id,
       code: body.code,
+      idempotencyKey,
     });
 
-    await queue.enqueue({
-      submissionId: sub.id,
-      labId: lab.id,
-      code: body.code,
-    });
+    const traceId = newTraceId();
+    const httpSpanId = newSpanId();
+
+    if (created) {
+      await queue.enqueue({
+        submissionId: sub.id,
+        labId: lab.id,
+        code: body.code,
+        traceId,
+        parentSpanId: httpSpanId,
+      });
+      const httpEndMs = Date.now();
+      telemetry?.recordSpan({
+        traceId,
+        spanId: httpSpanId,
+        name: "http.submit",
+        service: "leetkob-api",
+        submissionId: sub.id,
+        labId: lab.id,
+        startTimeMs: httpStartMs,
+        endTimeMs: httpEndMs,
+        status: "ok",
+        attributes: { method: "POST", route: "/v1/labs/:labId/submissions", statusCode: 202 },
+      });
+      telemetry?.log({
+        level: "info",
+        service: "leetkob-api",
+        submissionId: sub.id,
+        labId: lab.id,
+        traceId,
+        event: "submission.enqueued",
+        data: { status: sub.status },
+      });
+    } else {
+      void reply.header("Idempotent-Replayed", "true");
+    }
 
     return reply.code(202).send({
       id: sub.id,
       labId: lab.id,
-      status: "queued",
+      status: sub.status,
+      traceId: created ? traceId : undefined,
       submittedAt: sub.submittedAt.toISOString(),
     });
   });
@@ -131,8 +177,7 @@ export function registerSubmissionRoutes(
         return reply.code(200).send({ ...base, constraintReview: "hidden_until_published" });
       }
 
-      // Contract §4.6: Publish is the only path by which a deduction reaches a student. Every
-      // queued verdict was reviewed by a TA before it; the deduction is the TA's.
+      // Contract §4.6 & FAQ-11: Publish is the only path by which a deduction reaches a student.
       const verdicts = (await store.getReviewQueue(lab.id)).filter(
         (r) => r.submissionId === sub.id,
       );
@@ -142,14 +187,24 @@ export function registerSubmissionRoutes(
         deduction: r.verdict === "violation" ? r.deduction : 0,
         evidence: r.verdict === "violation" ? r.evidence : [],
       }));
+      const totalDeduction = constraints.reduce((sum, c) => sum + c.deduction, 0);
+      const mark = computePublishedMark(sub.testVerdict, totalDeduction);
+      const appeals = await store.listAppealsForSubmission(sub.id);
       return reply.code(200).send({
         ...base,
         constraintReview: "published",
         review: {
-          totalDeduction: constraints.reduce((sum, c) => sum + c.deduction, 0),
+          mark,
+          maxMark: MAX_MARK,
+          totalDeduction,
           constraints,
         },
+        appeals,
       });
+    }
+
+    if (user.role === "observer") {
+      return sendProblem(reply, "forbidden", "Observer role is read-only on /v1/ops.");
     }
 
     if (user.role === "ta") {
@@ -175,5 +230,153 @@ export function registerSubmissionRoutes(
 
     // Admin can see everything
     return reply.code(200).send(sub);
+  });
+
+  // GET /v1/labs/:labId/my-submissions — Student lists own submissions with published marks & appeals
+  app.get<LabParams>("/v1/labs/:labId/my-submissions", async (req, reply) => {
+    const user = await authenticate(req, store);
+    if (!user) {
+      void reply.header("WWW-Authenticate", 'Bearer realm="leetkob"');
+      return sendProblem(reply, "unauthenticated", "A valid bearer token is required.");
+    }
+    if (user.role !== "student") {
+      return sendProblem(reply, "forbidden", "Only students can list their own submissions here.");
+    }
+
+    const labId = parseId(req.params.labId);
+    const lab = labId === undefined ? undefined : await store.lab(labId);
+    if (!lab || !(await store.isStudentOfClass(user.id, lab.classId))) {
+      return sendProblem(reply, "not-found", "Lab not found.");
+    }
+
+    const pub = await store.publication(lab.id);
+    const allSubs = await store.listSubmissions(lab.id);
+    const mine = allSubs
+      .filter((s: Submission) => s.studentId === user.id)
+      .sort((a, b) => b.id - a.id);
+
+    const allVerdicts = pub ? await store.getReviewQueue(lab.id) : [];
+    const items = await Promise.all(
+      mine.map(async (sub) => {
+        const base = {
+          id: sub.id,
+          labId: sub.labId,
+          status: sub.status,
+          testVerdict: sub.testVerdict,
+          submittedAt: sub.submittedAt.toISOString(),
+          published: Boolean(pub),
+        };
+        if (!pub) {
+          return { ...base, constraintReview: "hidden_until_published" as const };
+        }
+        const constraints = allVerdicts
+          .filter((r) => r.submissionId === sub.id)
+          .map((r) => ({
+            constraintId: r.constraintId,
+            verdict: r.verdict,
+            deduction: r.verdict === "violation" ? r.deduction : 0,
+            evidence: r.verdict === "violation" ? r.evidence : [],
+          }));
+        const totalDeduction = constraints.reduce((sum, c) => sum + c.deduction, 0);
+        const mark = computePublishedMark(sub.testVerdict, totalDeduction);
+        const appeals = await store.listAppealsForSubmission(sub.id);
+        return {
+          ...base,
+          constraintReview: "published" as const,
+          review: { mark, maxMark: MAX_MARK, totalDeduction, constraints },
+          appeals,
+        };
+      }),
+    );
+
+    return reply.code(200).send({ labId: lab.id, published: Boolean(pub), submissions: items });
+  });
+
+  // GET /v1/submissions/:submissionId/events — Real-time judge status via Server-Sent Events
+  app.get<SubmissionParams>("/v1/submissions/:submissionId/events", async (req, reply) => {
+    const user = await authenticate(req, store);
+    if (!user) {
+      void reply.header("WWW-Authenticate", 'Bearer realm="leetkob"');
+      return sendProblem(reply, "unauthenticated", "A valid bearer token is required.");
+    }
+    if (user.role === "observer") {
+      return sendProblem(reply, "forbidden", "Observer role is read-only on /v1/ops.");
+    }
+
+    const subId = parseId(req.params.submissionId);
+    const sub = subId === undefined ? undefined : await store.submission(subId);
+    if (!sub) {
+      return sendProblem(reply, "not-found", "Submission not found.");
+    }
+
+    const lab = await store.lab(sub.labId);
+    if (!lab) {
+      return sendProblem(reply, "not-found", "Lab not found.");
+    }
+
+    if (user.role === "student" && sub.studentId !== user.id) {
+      return sendProblem(reply, "not-found", "Submission not found.");
+    }
+    if (user.role === "ta" && !(await store.isTaOfClass(user.id, lab.classId))) {
+      return sendProblem(reply, "not-found", "Submission not found in your classes.");
+    }
+
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+
+    const writeEvent = (payload: {
+      id: number;
+      labId: number;
+      status: string;
+      testVerdict?: string | undefined;
+      updatedAt: string;
+    }): void => {
+      reply.raw.write(`event: status\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    writeEvent({
+      id: sub.id,
+      labId: sub.labId,
+      status: sub.status,
+      testVerdict: sub.testVerdict,
+      updatedAt: (sub.judgedAt ?? sub.submittedAt).toISOString(),
+    });
+
+    if (sub.status === "judged") {
+      reply.raw.end();
+      return reply;
+    }
+
+    let closed = false;
+    const keepalive = setInterval(() => {
+      if (!closed) {
+        reply.raw.write(": keepalive\n\n");
+      }
+    }, 15_000);
+    keepalive.unref();
+
+    const cleanup = (): void => {
+      if (closed) return;
+      closed = true;
+      clearInterval(keepalive);
+      unsubscribe();
+    };
+
+    const unsubscribe = store.onSubmissionStatus(sub.id, (ev) => {
+      if (closed) return;
+      writeEvent(ev);
+      if (ev.status === "judged") {
+        cleanup();
+        reply.raw.end();
+      }
+    });
+
+    req.raw.on("close", cleanup);
+    return reply;
   });
 }

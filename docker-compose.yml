@@ -10,6 +10,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        APP_COMMIT_SHA: ${APP_COMMIT_SHA:-dev}
+        APP_RELEASE_TAG: ${APP_RELEASE_TAG:-pa5}
+        APP_BUILT_AT: ${APP_BUILT_AT:-unknown}
     depends_on:
       - sandbox-image
     ports:
@@ -20,9 +24,15 @@ services:
       - PORT=3000
       - REQUIRE_DOCKER=1
       - TMPDIR=/tmp/leetkob-sandbox
+      - DATA_DIR=/data
+      - JUDGE_CONCURRENCY=${JUDGE_CONCURRENCY:-4}
     volumes:
       # App spawns isolated sibling sandbox containers sharing only the ephemeral staging root;
       # student containers NEVER receive docker.sock, host root, or .env
       - /var/run/docker.sock:/var/run/docker.sock
       - /tmp/leetkob-sandbox:/tmp/leetkob-sandbox
+      - leetkob-data:/data
     restart: unless-stopped
+
+volumes:
+  leetkob-data:

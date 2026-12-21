@@ -12,6 +12,9 @@ export interface ModelReply {
   costUsd: number;
   model: string;
   requestId: string;
+  promptTokens?: number | undefined;
+  candidatesTokens?: number | undefined;
+  totalTokens?: number | undefined;
 }
 
 export interface CallMetadata {
@@ -276,6 +279,9 @@ export class GeminiModelClient implements ModelClient {
       costUsd: callCostUsd,
       model: result.modelVersion,
       requestId: result.requestId,
+      promptTokens: result.promptTokens,
+      candidatesTokens: outputTokens,
+      totalTokens: result.promptTokens + outputTokens,
     };
   }
 }

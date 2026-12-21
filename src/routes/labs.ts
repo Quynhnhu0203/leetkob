@@ -43,12 +43,26 @@ export function registerLabRoutes(
   store: Store,
   now: () => Date = () => new Date(),
 ): void {
+  // GET /v1/me — Resolve authenticated user identity, role, and class membership
+  app.get("/v1/me", async (req, reply) => {
+    const user = await authenticate(req, store);
+    if (!user) {
+      void reply.header("WWW-Authenticate", 'Bearer realm="leetkob"');
+      return sendProblem(reply, "unauthenticated", "A valid bearer token is required.");
+    }
+    const classIds = await store.classIdsForUser(user);
+    return reply.code(200).send({ id: user.id, role: user.role, classIds });
+  });
+
   // GET /v1/labs — List labs visible to caller (FAQ-01 class isolation)
   app.get("/v1/labs", async (req, reply) => {
     const user = await authenticate(req, store);
     if (!user) {
       void reply.header("WWW-Authenticate", 'Bearer realm="leetkob"');
       return sendProblem(reply, "unauthenticated", "A valid bearer token is required.");
+    }
+    if (user.role === "observer") {
+      return sendProblem(reply, "forbidden", "Observer role is read-only on /v1/ops.");
     }
     const labs = await store.listLabsForUser(user);
     return reply.code(200).send({ labs });
@@ -104,6 +118,9 @@ export function registerLabRoutes(
       void reply.header("WWW-Authenticate", 'Bearer realm="leetkob"');
       return sendProblem(reply, "unauthenticated", "A valid bearer token is required.");
     }
+    if (user.role === "observer") {
+      return sendProblem(reply, "forbidden", "Observer role is read-only on /v1/ops.");
+    }
 
     const labId = parseId(req.params.labId);
     const lab = labId === undefined ? undefined : await store.lab(labId);
@@ -120,6 +137,26 @@ export function registerLabRoutes(
 
     const constraints = await store.getConstraints(lab.id);
     return reply.code(200).send({ ...lab, constraints });
+  });
+
+  // POST /v1/labs/:labId/close — TA closes the submission window early before publishing
+  app.post<LabParams>("/v1/labs/:labId/close", async (req, reply) => {
+    const found = await requireTaLab(req, reply, store);
+    if (!found) return reply;
+
+    if (await store.publication(found.lab.id)) {
+      return sendProblem(
+        reply,
+        "lab-published",
+        "This lab is published; its submission window is already frozen.",
+      );
+    }
+
+    const updated = await store.closeLab(found.lab.id, now());
+    if (!updated) {
+      return sendProblem(reply, "not-found", "No lab with this id in your classes.");
+    }
+    return reply.code(200).send(updated);
   });
 
   // POST /v1/labs/:labId/constraints — TA adds a constraint

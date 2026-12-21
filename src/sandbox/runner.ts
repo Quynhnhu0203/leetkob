@@ -101,9 +101,7 @@ async function inspectContainerOomKilled(containerName: string): Promise<boolean
 export function buildDockerRunArgs(options: BuildDockerArgsOptions): string[] {
   const limits: SandboxLimits = { ...DEFAULT_SANDBOX_LIMITS, ...options.limits };
   const cpuHard = limits.cpuLimitSec + 1;
-  // Pass -i so host writes on proc.stdin reach the compiled C++ solution's stdin
-  // --pull=never: run only the locally built image. Without it a missing image makes docker
-  // try Docker Hub, which is slow and would run whatever image of that name a stranger pushed.
+  // Pass -i for stdin forwarding and --pull=never so only the locally built sandbox image runs
   const args: string[] = ["run", "-i", "--init", "--pull=never"];
 
   if (options.autoRemove !== false) {
@@ -163,6 +161,8 @@ export interface JudgeResult {
   verdict: JudgeVerdict;
   compileSuccess: boolean;
   compileOutput: string;
+  compileMs?: number | undefined;
+  runMs?: number | undefined;
   lastContainerName?: string | undefined;
   testResults: {
     testId: number;
@@ -297,6 +297,7 @@ export async function judgeInSandbox(
 
     let compileOutput = "";
     let compileSuccess = false;
+    const compileStartMs = Date.now();
 
     if (hasDocker) {
       const compileContainerName = `judge-compile-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -314,15 +315,19 @@ export async function judgeInSandbox(
         command: ["g++", "-std=c++17", "-O2", "-o", "solution", "solution.cpp"],
       });
 
+      let needsCleanup = true;
       try {
         const res = await runProcessLimited("docker", dockerCompileArgs, {
           timeoutMs: 15000,
           maxOutputBytes: mergedLimits.maxOutputBytes,
         });
+        needsCleanup = res.timedOut || res.outputLimitExceeded || res.exitCode === null;
         compileSuccess = !res.timedOut && !res.outputLimitExceeded && res.exitCode === 0;
         compileOutput = res.timedOut ? "Compilation timed out." : res.stderr || res.stdout;
       } finally {
-        await removeContainer(compileContainerName);
+        if (needsCleanup) {
+          await removeContainer(compileContainerName);
+        }
       }
     } else {
       try {
@@ -338,11 +343,14 @@ export async function judgeInSandbox(
       }
     }
 
+    const compileMs = Date.now() - compileStartMs;
     if (!compileSuccess) {
       return {
         verdict: "CE",
         compileSuccess: false,
         compileOutput,
+        compileMs,
+        runMs: 0,
         testResults: [],
       };
     }
@@ -351,6 +359,8 @@ export async function judgeInSandbox(
     if (process.platform !== "win32") {
       await fs.chmod(tempDir, 0o755);
     }
+
+    const runStartMs = Date.now();
 
     const testResults: JudgeResult["testResults"] = [];
     let overallVerdict: JudgeVerdict = "AC";
@@ -449,6 +459,8 @@ export async function judgeInSandbox(
       verdict: overallVerdict,
       compileSuccess: true,
       compileOutput,
+      compileMs,
+      runMs: Date.now() - runStartMs,
       lastContainerName,
       testResults,
     };

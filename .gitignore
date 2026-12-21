@@ -4,6 +4,9 @@ dist/
 .env
 .env.*
 !.env.example
+ACCESS.md
+data/
+server-call-log.jsonl
 *.log
 .claude/settings.local.json
 desktop.ini
