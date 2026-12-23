@@ -101,4 +101,7 @@ docker run --rm \
 
 ## 6. Walkthrough Recording
 
-- **Continuous screen recording ($\le$ 10 minutes, all 6 steps of Criterion 2 on the `pa5` public URL):** `<PENDING: deploy pa5 to Azure VM, verify /v1/version shows pa5 commit hash, record continuous <=10 min walkthrough of Criterion 2 steps 1-6, and paste unlisted link here>`
+- **Recording (unlisted, 3 min 37 s, one continuous take):** https://youtu.be/58NkiYnNa5M
+- Recorded 2026-12-23 at 09:43 UTC on the public URL, after `pa5` was tagged and deployed (commit `7513ebb` in the footer and in `/v1/version`), with the ACCESS.md accounts. It shows all six steps: lab with tests + C1 (hard rule) + C2 (model); two submissions with the status changing from `queued` to `judged` without a reload; the early appeal refused with `409 lab-not-published`; review queue and Publish; marks 10/10 and 3/10 with evidence; appeal rejected with a reason, then reopened and accepted (3 → 6) with the decision history; and the cross-student appeal refused with `404 not-found`.
+- The browser was driven by a Playwright script (the assistant cannot use a screen recorder), so the caption bar at the bottom names each step. The same steps run as a check with `node tools/verify-live-pa5.mjs` (60/60 on `7513ebb`, 2026-12-23 09:42 UTC).
+- After the recording, `pa5` was moved to the documentation-only commit that adds this link; the application code is identical to `7513ebb` and the deployment was rebuilt from the new tag so `/v1/version` shows it.
