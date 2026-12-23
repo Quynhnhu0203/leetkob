@@ -71,6 +71,7 @@ Contract specs: [`docs/contract/publish.md`](docs/contract/publish.md) and [`doc
 - **Alerts watching the SLO:**
   1. `slo_judge_latency`: fires when rolling 15m compliance drops below `95%` (with `warn` log + optional `ALERT_WEBHOOK_URL` push).
   2. `queue_oldest_job_age`: fires when the oldest queued job waits longer than `45,000 ms`.
+- **Alert history on the live deployment (`GET /v1/ops/alerts`, also in the `/ops` console):** during the first 80-submission run, `queue_oldest_job_age` fired at **2026-12-23T09:05:48.357Z** (52 560 ms > 45 000 ms) and `slo_judge_latency` fired at **2026-12-23T09:06:02.575Z** (92.86 % < 95 %). Each record has a `warn` log line with the same timestamp (`GET /v1/ops/logs?level=warn`). The flapping of the queue alert seen in that run was fixed in [PR #27](https://github.com/Quynhnhu0203/leetkob/pull/27) (AI-LOG #35).
 
 ---
 
@@ -88,7 +89,7 @@ docker run --rm \
   leetkob-load
 ```
 
-- **Results & saturation analysis:** [`load/RESULT.md`](load/RESULT.md)
+- **Results & saturation analysis:** [`load/RESULT.md`](load/RESULT.md). Live runs on 2026-12-23 against the public URL: 80/80 accepted and judged, 0 failed, 0 duplicates, 0 5xx in both runs; queue drain 531 s with 1 judge worker, 231 s with 4. Judge workers saturated first (CPU ≤ 38 % with one worker). One lab of 80 submissions cost $0.149 in model calls.
 
 ---
 
