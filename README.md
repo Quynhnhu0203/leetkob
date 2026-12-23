@@ -78,7 +78,7 @@ the whole history with gitleaks on every PR.
 
 ## Model
 
-- **Provider and model:** Google Gemini API, free tier. Primary model `gemini-3.8-flash` (set in
+- **Provider and model:** Google Gemini API, paid tier since 2026-12-23 (free tier before). Primary model `gemini-3.8-flash` (set in
   `GEMINI_MODEL`); when it times out or answers 429/5xx the client falls back, in order, to
   `gemini-3.6-flash`, `gemini-3-flash-preview`, `gemini-flash-lite-latest` (which answers as
   `gemini-3.5-flash-lite`). Every call log entry names the model that actually answered. Used for
@@ -86,9 +86,10 @@ the whole history with gitleaks on every PR.
 - **Models in the committed dev-set run** ([`dev-set-run/`](dev-set-run/)): `gemini-3.8-flash`
   timed out or hit the free-tier daily quota, so the 47 answers came from `gemini-3.6-flash` (24),
   `gemini-3-flash-preview` (18) and `gemini-3.5-flash-lite` (5).
-- **Spending cap:** the key belongs to a Google AI Studio project with **no billing account
-  attached** (checked in AI Studio), so it can only use free-tier quota and cannot
-  incur charges: the cap is 0 VND. Per-lab USD cost cap `LLM_COST_CAP_USD_PER_LAB` (default `$0.20`, worst-case reserved before each call and settled afterwards) is enforced in code ([`src/reviewer/budget.ts`](src/reviewer/budget.ts)).
+- **Spending cap:** until 2026-12-23 the key belonged to an AI Studio project with no billing
+  account (free tier only, 0 VND). For PA#5 marking the deployment uses a key with billing
+  enabled, so that the marker's load test is not cut short by the free-tier daily quota. Spend
+  is bounded in code by the per-lab USD cost cap `LLM_COST_CAP_USD_PER_LAB` (default `$0.20`, worst-case reserved before each call and settled afterwards; [`src/reviewer/budget.ts`](src/reviewer/budget.ts)). Reviews past the cap become `unsure` and go to the TA.
 - **Prices used** (Gemini Developer API, paid tier, Standard, USD per 1M tokens, from
   [aistudio.google.com/docs/pricing](https://aistudio.google.com/docs/pricing), read 2026-11-28;
   output includes thinking tokens; coded in [`src/model/pricing.ts`](src/model/pricing.ts)):
@@ -113,9 +114,9 @@ the whole history with gitleaks on every PR.
   - Thinking tokens are billed as output, and the committed run did not record them (the client
     read `thoughtsTokenCount` only from 2026-11-28). If each call thought for 500 tokens, output
     would be 80 × 537 = 42,960 tokens × \$3.75 / 1M = \$0.1611 and the lab \$0.2171.
-  - **What we pay: 0 VND.** The key's project has no billing account, so it can only use the
-    free tier (see Spending cap); the figures above are what the same calls would cost on the
-    paid tier.
+  - **What we pay:** 0 VND while the key was free tier (until 2026-12-23). With the paid key, the
+    measured cost of one 80-submission lab on the live deployment is about \$0.149
+    ([`load/RESULT.md`](load/RESULT.md)), capped at \$0.20 per lab by `LLM_COST_CAP_USD_PER_LAB`.
 - **Guardrails (§3) and human gate:**
   1. **Schema** ([`src/reviewer/schema.ts`](src/reviewer/schema.ts)): invalid JSON, code fences, prose around JSON, unknown verdicts, missing/duplicate/unasked constraints, or malformed evidence make every semantic constraint of that call `unsure`.
   2. **Evidence** ([`src/reviewer/evidence.ts`](src/reviewer/evidence.ts)): every cited line must match the stripped code the model saw (so comment-only lines are rejected) and is mapped back to the original source line; mismatches become `unsure` ([FAQ-09](https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-09)).

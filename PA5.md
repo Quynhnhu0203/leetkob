@@ -62,7 +62,7 @@ Contract specs: [`docs/contract/publish.md`](docs/contract/publish.md) and [`doc
 
 - **Observability Console (read-only token in `ACCESS.md`):** `https://leetkob-web.japaneast.cloudapp.azure.com/ops`
 - **Read-only JSON & Prometheus endpoints (`observer` / `admin` role only):**
-  - `GET /v1/ops/dashboard` — HTTP rate & 4xx/5xx errors, queue depth & oldest job age, judge p50/p95, model calls/latency/errors/timeouts, `% unsure`, model spend vs. per-lab cap
+  - `GET /v1/ops/dashboard` — HTTP rate & 4xx/5xx errors, queue depth & oldest job age, judge p50/p95, model calls/latency/errors/timeouts, `% unsure`, model spend vs. per-lab cap. The two model errors in its totals are real: submissions #100 and #101 on 2026-12-23 08:56 UTC, while the VM still held an invalid Gemini key (`401`, AI-LOG #36). Counters are persisted, so they stay in the totals.
   - `GET /v1/ops/metrics` — Prometheus exposition format
   - `GET /v1/ops/logs?submissionId=<id>` — structured JSON logs (`level`, `time`, `service`, `id`, `submissionId`, `traceId`, `event`) with automated redaction of API keys, bearer tokens, raw prompts, and student identities
   - `GET /v1/ops/traces/<submissionId-or-traceId>` — distributed trace crossing `http.submit` → `queue.wait` → `sandbox.compile` → `sandbox.run` → `reviewer.hard_rules` → `reviewer.model_call` (with `model`, `tokens`, `costUsd`, `providerRequestId`) → `store.save_verdicts`

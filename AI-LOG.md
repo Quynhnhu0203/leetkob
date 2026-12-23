@@ -251,7 +251,7 @@ Guardrail 4 (`src/reviewer/budget.ts`) reserves the worst-case cost per call (`~
 - **Measured cost of one lab (live, read from `/v1/ops/dashboard` spend before and after each run, see [`load/RESULT.md`](load/RESULT.md)):**
   - Lab #102, 80 submissions, 80 model calls: **$0.148415** (2026-12-23 09:04–09:13 UTC).
   - Lab #103, 80 submissions, 80 model calls: **$0.149202** (2026-12-23 09:14–09:18 UTC).
-  - So one 80-student lab costs **≈ $0.149** at list price (≈ $0.00186 per call; one call in the trace of submission #103: 903 tokens, $0.00108). That is under the `$0.20` per-lab cap, so no review was turned into `unsure` by the cap. Cash spent: $0.00, because the key belongs to an AI Studio project without billing (free tier).
+  - So one 80-student lab costs **≈ $0.149** at list price (≈ $0.00186 per call; one call in the trace of submission #103: 903 tokens, $0.00108). That is under the `$0.20` per-lab cap, so no review was turned into `unsure` by the cap. These runs used the free-tier key, so they cost $0.00 in cash. On 2026-12-23, before the marking window, the deployment switched to a key with billing enabled, so that the marker's load test is not cut off by the free-tier daily quota; from then on each lab is billed at about this amount, at most $0.20 because of the per-lab cap.
   - The PA#4 estimate ($0.00256/call, ~$0.205/lab) was about 27 % high.
 
 ### Changed / Rejected
