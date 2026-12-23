@@ -248,10 +248,11 @@ Guardrail 4 (`src/reviewer/budget.ts`) reserves the worst-case cost per call (`~
 ### Production Model & Cost of One Lab
 
 - **Production model:** `gemini-3.8-flash` primary with automatic per-attempt fallback chain `gemini-3.6-flash` → `gemini-3-flash-preview` → `gemini-flash-lite-latest`, capped by `LLM_COST_CAP_USD_PER_LAB=$0.20`.
-- **Measured cost (pre-live-load baseline from PA#4 metrics; update with exact `/v1/ops/dashboard` reading after running `leetkob-load` on Azure):**
-  - Measured across `39` real semantic calls on `eval/` (PA#4 Run 1): `$0.099725` (`~$0.00256/call`).
-  - For an 80-submission lab (`~80` semantic calls if all compile & pass tests): uncapped paid-tier equivalent is `~$0.205`, bounded strictly at **`<= $0.20/lab`** by `LabBudget` (which cleanly marks excess calls `unsure` with `cost_cap` detail rather than overspending; actual cash spend on free-tier AI Studio project without billing is `$0.00`).
-  - _Pending update before final `pa5` tag:_ record the exact `modelCostUsd` and `modelCalls` read from `/v1/ops/dashboard` during the live 80-submission Azure load test in both `load/RESULT.md` and this section.
+- **Measured cost of one lab (live, read from `/v1/ops/dashboard` spend before and after each run, see [`load/RESULT.md`](load/RESULT.md)):**
+  - Lab #102, 80 submissions, 80 model calls: **$0.148415** (2026-12-23 09:04–09:13 UTC).
+  - Lab #103, 80 submissions, 80 model calls: **$0.149202** (2026-12-23 09:14–09:18 UTC).
+  - So one 80-student lab costs **≈ $0.149** at list price (≈ $0.00186 per call; one call in the trace of submission #103: 903 tokens, $0.00108). That is under the `$0.20` per-lab cap, so no review was turned into `unsure` by the cap. Cash spent: $0.00, because the key belongs to an AI Studio project without billing (free tier).
+  - The PA#4 estimate ($0.00256/call, ~$0.205/lab) was about 27 % high.
 
 ### Changed / Rejected
 
@@ -290,3 +291,11 @@ On the PA#5 PR's `sandbox` CI job (commit `4225e18`, where `leetkob-sandbox:late
 ### #34 — Drafted post-mortem timeline did not match the CI logs (Changed)
 
 Before tagging `pa5`, we checked every timeline entry in `docs/postmortem/2026-11-25-sandbox-stdin-and-image-pull.md` against `git log --date=iso` and `gh run list` / `gh run view --log-failed`. The commit times were right, but three statements in the drafted timeline were not: (1) the red run on 2026-11-25 ([run 45619240393](https://github.com/Quynhnhu0203/leetkob/actions/runs/45619240393)) started at 20:00:34 +07:00 and its `sandbox` job failed at 20:01:55, not 20:01:40; (2) its `test` job log says `Tests 10 failed | 52 passed (62)`, not "10/17"; (3) the `--pull=never` timeout first appeared on 2026-11-28 23:32 +07:00 on the PR #17 merge run ([run 46165661290](https://github.com/Quynhnhu0203/leetkob/actions/runs/46165661290), log line `16:32:31Z … Test timed out in 5000ms`), not on 2026-11-29, so `main` was red for ~15 h 22 min, not minutes. We corrected the summary, impact, timeline and detection, linked every commit and CI run, and **rejected** a sentence the assistant drafted while fixing it ("nobody looked at `main` until ~14:40"), because no log or message supports it.
+
+### #35 — The queue-age alert the assistant wrote flapped under real load; the SLO tile contradicted itself (Changed)
+
+The `/ops` alert engine from `568d618` passed its unit test, which only checked one firing. In the first live 80-submission run (2026-12-23, `JUDGE_CONCURRENCY=1`) `GET /v1/ops/alerts` showed `queue_oldest_job_age` going `firing` → `resolved` (measured `0`) → `firing` every 5–15 seconds for nine minutes, while the queue held up to 72 jobs. Mechanism: `recordJudgeCompletion` called `evaluateSlo(0, …)`, so every finished job re-evaluated the queue rule with an age of 0 and resolved it, and the 15-second periodic check fired it again. The same screenshot showed the SLO tile as **"100 % BREACHED"**, because `slo.ok` combined the SLO with the queue alert. We wrote a test from that log (judge completes while the backlog is 52 s old → exactly one `firing`, SLO tile healthy), watched it fail (`expected ['resolved','firing'] to deeply equal ['firing']`), then made the judge path skip the queue rule and made `slo.ok` mean the SLO alone. A `drafted alert that could not stay fired` is exactly what the live alert history caught; the unit test alone never would have.
+
+### #36 — Wrong model key on the VM found by the live walkthrough check (Changed)
+
+`tools/verify-live-pa5.mjs` on the freshly deployed `118f3b5` passed every walkthrough step, but the queue showed `C2=unsure` for both students and the `reviewer.model_call` span said `"model":"error"`, 0 tokens, 134 ms. Calling Gemini from the VM with the same key returned `401 UNAUTHENTICATED / ACCESS_TOKEN_TYPE_UNSUPPORTED` with every auth method. The key in the VM's `.env` was no longer valid (we did not find out why); we replaced it with a working key (tested first from a workstation without printing it), recreated the container (`docker compose up -d`, because `restart` does not re-read `.env`), and re-ran the check: `"model":"gemini-3.8-flash"`, 903 tokens, $0.00108, and C2 decided `violation` / `pass` correctly. The GitHub `GEMINI_API_KEY` secret was updated the same day.
