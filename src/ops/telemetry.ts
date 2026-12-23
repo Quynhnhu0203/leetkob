@@ -429,7 +429,8 @@ export class TelemetryStore {
       this.verdictCounts[v.verdict]++;
     }
     this.persistMetrics();
-    this.evaluateSlo(0, sample.submissionId, sample.traceId);
+    // The judge path does not know the queue age; leave queue_oldest_job_age to the periodic check.
+    this.evaluateSlo(undefined, sample.submissionId, sample.traceId);
   }
 
   recordModelCall(sample: Omit<ModelSample, "atMs">): void {
@@ -439,7 +440,7 @@ export class TelemetryStore {
   }
 
   evaluateSlo(
-    oldestJobAgeMs = 0,
+    oldestJobAgeMs: number | undefined,
     submissionId?: number,
     traceId?: string,
   ): {
@@ -469,21 +470,24 @@ export class TelemetryStore {
       traceId,
     );
 
-    const queueAgeBreached = oldestJobAgeMs > this.queueAgeAlertMs;
-    this.updateAlertState(
-      "queue_oldest_job_age",
-      queueAgeBreached,
-      oldestJobAgeMs,
-      this.queueAgeAlertMs,
-      "ms",
-      queueAgeBreached
-        ? `Queue backlog alert: oldest queued job waited ${oldestJobAgeMs}ms (> ${this.queueAgeAlertMs}ms).`
-        : `Queue backlog cleared: oldest queued job ${oldestJobAgeMs}ms.`,
-      submissionId,
-      traceId,
-    );
+    if (oldestJobAgeMs !== undefined) {
+      const queueAgeBreached = oldestJobAgeMs > this.queueAgeAlertMs;
+      this.updateAlertState(
+        "queue_oldest_job_age",
+        queueAgeBreached,
+        oldestJobAgeMs,
+        this.queueAgeAlertMs,
+        "ms",
+        queueAgeBreached
+          ? `Queue backlog alert: oldest queued job waited ${oldestJobAgeMs}ms (> ${this.queueAgeAlertMs}ms).`
+          : `Queue backlog cleared: oldest queued job ${oldestJobAgeMs}ms.`,
+        submissionId,
+        traceId,
+      );
+    }
 
-    return { sampleCount: recent.length, compliancePct, ok: !sloBreached && !queueAgeBreached };
+    // `ok` is the SLO alone; the queue-age alert is reported separately in activeAlerts.
+    return { sampleCount: recent.length, compliancePct, ok: !sloBreached };
   }
 
   private updateAlertState(
