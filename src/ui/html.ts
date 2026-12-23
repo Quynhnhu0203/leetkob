@@ -495,7 +495,7 @@ export function renderAppHtml(version: AppVersionInfo = { commit: "dev" }): stri
             <option value="tok-stu1">stu1 &middot; Student (Class 1)</option>
             <option value="tok-stu2">stu2 &middot; Student (Class 1)</option>
             <option value="tok-admin">admin &middot; Admin</option>
-            <option value="__custom__">Custom token (ACCESS.md)</option>
+            <option value="__custom__" selected>Custom token (ACCESS.md)</option>
           </select>
         </div>
         <div class="control-group">
@@ -912,6 +912,16 @@ ${CLIENT_HELPERS}
         document.getElementById('customTokenInput').value = storedCustom;
       } else {
         activeToken = document.getElementById('userSelect').value;
+      }
+
+      // No token yet (first visit on a deployment whose tokens come from ACCESS.md): ask, do not fail.
+      if (!activeToken || activeToken === '__custom__') {
+        document.getElementById('taSection').style.display = 'none';
+        document.getElementById('studentSection').style.display = 'none';
+        document.getElementById('observerSection').style.display = 'block';
+        document.getElementById('observerBannerTitle').textContent = 'Sign in';
+        document.getElementById('observerBannerBody').textContent = 'Paste a role token from ACCESS.md in the box above and press Sign In.';
+        return;
       }
 
       let meRes;

@@ -184,6 +184,34 @@ describe("PA#5 Criterion 3 — Structured Logs, Distributed Traces, Metrics, SLO
     expect(alertLogs[0]?.time).toBe(alerts[0]?.time);
   });
 
+  it("keeps the queue-age alert firing when a judge completes while the backlog is still old", () => {
+    // Live load run 2026-12-23 09:05Z: queue_oldest_job_age flapped firing/resolved every few
+    // seconds because recordJudgeCompletion re-evaluated it with oldestJobAgeMs = 0.
+    const telemetry = new TelemetryStore({ sloJudgeMs: 60_000, sloTargetPct: 95 });
+    telemetry.evaluateSlo(52_560);
+    telemetry.recordJudgeCompletion({
+      submissionId: 301,
+      traceId: "trace-backlog",
+      judgeMs: 4_000,
+      endToEndMs: 5_000,
+      verdicts: [{ verdict: "pass" }],
+    });
+
+    const queueAlerts = telemetry.getAlerts().filter((a) => a.rule === "queue_oldest_job_age");
+    expect(queueAlerts.map((a) => a.status)).toEqual(["firing"]);
+
+    const dash = telemetry.getDashboard({
+      queueDepth: 70,
+      processing: 1,
+      oldestJobAgeMs: 60_000,
+      capUsdPerLab: 0.2,
+    });
+    // The SLO tile reports the SLO only: 100% within 60s is healthy even while the backlog alert fires.
+    expect(dash.slo.compliancePct).toBe(100);
+    expect(dash.slo.ok).toBe(true);
+    expect(dash.slo.activeAlerts.map((a) => a.rule)).toContain("queue_oldest_job_age");
+  });
+
   it("renders valid /ops HTML with parseable inline script and no embedded secrets", () => {
     const html = renderOpsHtml({
       commit: "abc1234",
