@@ -167,4 +167,11 @@ describe("UI client helpers", () => {
     }
     expect(page).toContain("/v1/me");
   });
+
+  it("provides a dedicated Admin screen (F1), worker control button (Q1), and optional lab costCapUsd input (G4)", () => {
+    const page = renderAppHtml();
+    for (const id of ["adminSection", "adminWorkerToggleBtn", "labCostCapUsd"]) {
+      expect(page).toContain(`id="${id}"`);
+    }
+  });
 });
