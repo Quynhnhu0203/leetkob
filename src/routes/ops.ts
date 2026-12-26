@@ -7,6 +7,12 @@ import type { LogLevel, TelemetryStore } from "../ops/telemetry.js";
 import { renderOpsHtml } from "../ui/ops-html.js";
 import type { VersionInfo } from "../version.js";
 
+export interface WorkerController {
+  readonly running: boolean;
+  start(): void;
+  stop(): void;
+}
+
 async function requireObserver(
   req: FastifyRequest,
   reply: FastifyReply,
@@ -29,6 +35,24 @@ async function requireObserver(
   return true;
 }
 
+async function requireAdmin(
+  req: FastifyRequest,
+  reply: FastifyReply,
+  store: Store,
+): Promise<boolean> {
+  const user = await authenticate(req, store);
+  if (!user) {
+    void reply.header("WWW-Authenticate", 'Bearer realm="leetkob"');
+    void sendProblem(reply, "unauthenticated", "A valid bearer token is required.");
+    return false;
+  }
+  if (user.role !== "admin") {
+    void sendProblem(reply, "forbidden", "Worker control requires admin role.");
+    return false;
+  }
+  return true;
+}
+
 export function registerOpsRoutes(
   app: FastifyInstance,
   store: Store,
@@ -36,6 +60,7 @@ export function registerOpsRoutes(
   telemetry: TelemetryStore,
   version: VersionInfo,
   capUsdPerLab = 0.2,
+  worker?: WorkerController,
 ): void {
   // Interactive Read-Only Observability Console (asks for observer token at runtime; never embeds secrets)
   app.get("/ops", (_req, reply) => reply.type("text/html").send(renderOpsHtml(version)));
@@ -103,5 +128,54 @@ export function registerOpsRoutes(
     if (!(await requireObserver(req, reply, store))) return reply;
     const alerts = telemetry.getAlerts();
     return reply.code(200).send({ count: alerts.length, alerts });
+  });
+
+  app.get("/v1/ops/worker", async (req, reply) => {
+    if (!(await requireObserver(req, reply, store))) return reply;
+    const [queueDepth, processing] = await Promise.all([
+      queue.pendingCount(),
+      queue.processingCount(),
+    ]);
+    return reply.code(200).send({
+      running: worker ? worker.running : false,
+      queueDepth,
+      processing,
+    });
+  });
+
+  app.post("/v1/ops/worker/stop", async (req, reply) => {
+    if (!(await requireAdmin(req, reply, store))) return reply;
+    worker?.stop();
+    const [queueDepth, processing] = await Promise.all([
+      queue.pendingCount(),
+      queue.processingCount(),
+    ]);
+    telemetry.log({
+      level: "warn",
+      service: "leetkob-ops",
+      event: "worker.stopped",
+      data: { queueDepth, processing },
+    });
+    return reply.code(200).send({ running: false, queueDepth, processing });
+  });
+
+  app.post("/v1/ops/worker/start", async (req, reply) => {
+    if (!(await requireAdmin(req, reply, store))) return reply;
+    worker?.start();
+    const [queueDepth, processing] = await Promise.all([
+      queue.pendingCount(),
+      queue.processingCount(),
+    ]);
+    telemetry.log({
+      level: "info",
+      service: "leetkob-ops",
+      event: "worker.started",
+      data: { queueDepth, processing },
+    });
+    return reply.code(200).send({
+      running: worker ? worker.running : false,
+      queueDepth,
+      processing,
+    });
   });
 }

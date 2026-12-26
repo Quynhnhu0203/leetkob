@@ -14,6 +14,8 @@ export interface Lab {
   classId: number;
   name?: string | undefined;
   statement?: string | undefined;
+  /** Optional per-lab model spend cap in USD (overrides global LLM_COST_CAP_USD_PER_LAB). */
+  costCapUsd?: number | undefined;
   /** After this instant no submission is accepted. */
   closesAt: Date;
 }
@@ -186,6 +188,7 @@ export interface Store {
     name?: string;
     statement?: string;
     closesAt: Date;
+    costCapUsd?: number | undefined;
   }): Promise<Lab>;
   addConstraint(labId: number, constraint: Constraint): Promise<void>;
   getConstraints(labId: number): Promise<Constraint[]>;
@@ -202,6 +205,7 @@ export interface Store {
   }): Promise<{ submission: Submission; created: boolean }>;
   submission(id: number): Promise<Submission | undefined>;
   listSubmissions(labId: number): Promise<Submission[]>;
+  listUnjudgedSubmissions(): Promise<Submission[]>;
   setSubmissionJudging(id: number): Promise<boolean>;
   setSubmissionJudged(id: number, testVerdict: string, verdicts: NewVerdict[]): Promise<boolean>;
   onSubmissionStatus(
@@ -530,6 +534,7 @@ export class InMemoryStore implements Store {
     name?: string;
     statement?: string;
     closesAt: Date;
+    costCapUsd?: number | undefined;
   }): Promise<Lab> {
     const lab: Lab = {
       id: this.nextLabId++,
@@ -537,6 +542,7 @@ export class InMemoryStore implements Store {
       name: data.name,
       statement: data.statement,
       closesAt: data.closesAt,
+      ...(data.costCapUsd !== undefined ? { costCapUsd: data.costCapUsd } : {}),
     };
     this.labs.set(lab.id, lab);
     this.persist();
@@ -626,6 +632,13 @@ export class InMemoryStore implements Store {
 
   listSubmissions(labId: number): Promise<Submission[]> {
     const list = Array.from(this.submissions.values()).filter((s) => s.labId === labId);
+    return Promise.resolve(list.map((s) => ({ ...s })));
+  }
+
+  listUnjudgedSubmissions(): Promise<Submission[]> {
+    const list = Array.from(this.submissions.values())
+      .filter((s) => s.status !== "judged")
+      .sort((a, b) => a.id - b.id);
     return Promise.resolve(list.map((s) => ({ ...s })));
   }
 

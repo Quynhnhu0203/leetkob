@@ -607,6 +607,10 @@ export function renderAppHtml(version: AppVersionInfo = { commit: "dev" }): stri
             <label for="labClosesAt">Closes At</label>
             <input type="datetime-local" id="labClosesAt" />
           </div>
+          <div class="field">
+            <label for="labCostCapUsd">Cost Cap USD (optional, G4)</label>
+            <input type="number" id="labCostCapUsd" min="0.0001" step="any" placeholder="Default 0.20 (e.g. 0.001)" />
+          </div>
         </div>
 
         <div class="split-2">
@@ -720,6 +724,58 @@ export function renderAppHtml(version: AppVersionInfo = { commit: "dev" }): stri
       </div>
     </div>
 
+    <!-- ADMIN CONSOLE (F1: dedicated Admin screen, Q1: live worker control) -->
+    <div id="adminSection" style="display:none;">
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="kpi-label">Admin Scope</div>
+          <div class="kpi-value">All Classes</div>
+          <div class="kpi-sub">Read-only oversight across classes; TA grading actions stay restricted (403)</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Total Labs</div>
+          <div class="kpi-value" id="adminTotalLabs">0</div>
+          <div class="kpi-sub">Visible across Class 1 &amp; Class 2</div>
+        </div>
+        <div class="kpi" style="display:flex; flex-direction:column; justify-content:space-between;">
+          <div>
+            <div class="kpi-label">Judge Worker (Rule Q1)</div>
+            <div style="margin-top:0.3rem;"><span id="adminWorkerBadge" class="badge badge-pass">Running</span></div>
+            <div id="adminWorkerQueueSub" class="kpi-sub">Queue depth: 0</div>
+          </div>
+          <button id="adminWorkerToggleBtn" type="button" onclick="toggleWorkerAdmin()" class="btn btn-outline btn-sm" style="margin-top:0.6rem; width:100%;">Stop Worker</button>
+        </div>
+        <div class="kpi" style="display:flex; flex-direction:column; justify-content:space-between;">
+          <div>
+            <div class="kpi-label">Observability (F11)</div>
+            <div class="kpi-sub" style="margin-top:0.3rem;">Structured logs, cross-queue traces, metrics &amp; SLO alerts.</div>
+          </div>
+          <a href="/ops" class="btn btn-primary btn-sm" style="margin-top:0.6rem; width:100%;">Open /ops Console</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">System-Wide Labs Overview</h3>
+            <div class="muted">All labs across classes with closing windows and per-lab LLM cost caps.</div>
+          </div>
+          <button type="button" class="btn btn-outline btn-sm" onclick="refreshAdminView()">Refresh</button>
+        </div>
+        <div id="adminLabsTableContainer"><p class="muted"><em>Loading labs...</em></p></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Appeals Audit View (Selected Lab)</h3>
+            <div class="muted">Read-only view of student appeals and TA decision audit trails (<code>appeals.md</code> &sect;4).</div>
+          </div>
+        </div>
+        <div id="adminAppealsContainer"><p class="muted"><em>Select a lab to inspect appeals.</em></p></div>
+      </div>
+    </div>
+
     <!-- OBSERVER / AUTH STATUS BANNER -->
     <div id="observerSection" class="card" style="display:none;">
       <h3 class="card-title" id="observerBannerTitle">Read-Only Observer Session</h3>
@@ -759,6 +815,8 @@ ${CLIENT_HELPERS}
     let activeToken = 'tok-ta-a';
     let currentUser = { id: 10, role: 'ta', classIds: [1] };
     let currentLabId = null;
+    let cachedLabs = [];
+    let adminWorkerRunning = true;
     let chosenTests = null;
 
     // Theme persistence
@@ -837,6 +895,7 @@ ${CLIENT_HELPERS}
       }
       const data = await res.json();
       const labs = data.labs || [];
+      cachedLabs = labs;
       select.innerHTML = labs.length
         ? labs.map(l => '<option value="' + escapeHtml(l.id) + '">#' + escapeHtml(l.id) + ' &mdash; ' + escapeHtml(l.name || 'Lab') + '</option>').join('')
         : '<option value="">(No labs in class)</option>';
@@ -872,9 +931,10 @@ ${CLIENT_HELPERS}
     async function selectLab() {
       const val = Number(document.getElementById('labSelect').value);
       currentLabId = Number.isInteger(val) && val > 0 ? val : null;
-      const isTa = currentUser.role === 'ta' || currentUser.role === 'admin';
-      if (isTa) {
+      if (currentUser.role === 'ta') {
         await Promise.all([fetchReviewQueue(), fetchAppealsQueue()]);
+      } else if (currentUser.role === 'admin') {
+        await refreshAdminView();
       } else if (currentUser.role === 'student') {
         await Promise.all([loadSelectedLabDetails(), fetchMySubmissions()]);
       }
@@ -918,6 +978,7 @@ ${CLIENT_HELPERS}
       if (!activeToken || activeToken === '__custom__') {
         document.getElementById('taSection').style.display = 'none';
         document.getElementById('studentSection').style.display = 'none';
+        document.getElementById('adminSection').style.display = 'none';
         document.getElementById('observerSection').style.display = 'block';
         document.getElementById('observerBannerTitle').textContent = 'Sign in';
         document.getElementById('observerBannerBody').textContent = 'Paste a role token from ACCESS.md in the box above and press Sign In.';
@@ -935,6 +996,7 @@ ${CLIENT_HELPERS}
       if (!meRes.ok) {
         document.getElementById('taSection').style.display = 'none';
         document.getElementById('studentSection').style.display = 'none';
+        document.getElementById('adminSection').style.display = 'none';
         document.getElementById('observerSection').style.display = 'block';
         document.getElementById('observerBannerTitle').textContent = 'Authentication Failed (HTTP ' + meRes.status + ')';
         document.getElementById('observerBannerBody').textContent = 'The current bearer token was rejected. Paste a valid role token from ACCESS.md above.';
@@ -943,11 +1005,13 @@ ${CLIENT_HELPERS}
       }
 
       currentUser = await meRes.json();
-      const isTa = currentUser.role === 'ta' || currentUser.role === 'admin';
+      const isTa = currentUser.role === 'ta';
+      const isAdmin = currentUser.role === 'admin';
       const isStudent = currentUser.role === 'student';
       const isObserver = currentUser.role === 'observer';
 
       document.getElementById('taSection').style.display = isTa ? 'block' : 'none';
+      document.getElementById('adminSection').style.display = isAdmin ? 'block' : 'none';
       document.getElementById('studentSection').style.display = isStudent ? 'block' : 'none';
       document.getElementById('observerSection').style.display = isObserver ? 'block' : 'none';
 
@@ -963,9 +1027,11 @@ ${CLIENT_HELPERS}
       if (isTa) {
         document.getElementById('taClassLabel').innerText = clsList.length
           ? 'Class ' + clsList.join(', ')
-          : 'All Classes (Admin)';
+          : 'No Class';
         document.getElementById('labClassId').value = clsList.length ? String(clsList[0]) : '';
         await Promise.all([fetchReviewQueue(), fetchAppealsQueue()]);
+      } else if (isAdmin) {
+        await refreshAdminView();
       } else if (isStudent) {
         document.getElementById('studentUserLabel').innerText =
           'Student #' + currentUser.id + (clsList.length ? ' \u00b7 Class ' + clsList.join(', ') : '');
@@ -1027,6 +1093,15 @@ ${CLIENT_HELPERS}
       const statement = document.getElementById('labStatement').value;
       const closesRaw = document.getElementById('labClosesAt').value;
       const closesAt = closesRaw ? new Date(closesRaw) : null;
+      const rawCap = document.getElementById('labCostCapUsd').value.trim();
+      let costCapUsd;
+      if (rawCap !== '') {
+        const parsedCap = Number(rawCap);
+        if (!Number.isFinite(parsedCap) || parsedCap <= 0) {
+          return fail('Cost cap USD must be a positive number (e.g. 0.001).');
+        }
+        costCapUsd = parsedCap;
+      }
       if (!Number.isInteger(classId) || classId < 1) return fail('Class id must be a positive integer.');
       if (!name) return fail('Give the lab a name.');
       if (!statement.trim()) return fail('Load or type the statement.');
@@ -1039,7 +1114,9 @@ ${CLIENT_HELPERS}
       button.disabled = true;
       statusEl.innerHTML = '<span class="muted">Creating lab...</span>';
       try {
-        const lab = await postJson('/v1/labs', { classId, name, statement, closesAt: closesAt.toISOString() });
+        const labPayload = { classId, name, statement, closesAt: closesAt.toISOString() };
+        if (costCapUsd !== undefined) labPayload.costCapUsd = costCapUsd;
+        const lab = await postJson('/v1/labs', labPayload);
         if (!lab.ok) return fail('Lab not created: ' + (lab.data.detail || lab.data.title || lab.status));
         const labId = lab.data.id;
 
@@ -1558,6 +1635,72 @@ ${CLIENT_HELPERS}
         document.getElementById('publishStatus').innerHTML = '<span style="color:var(--red);">' + escapeHtml(data.detail || data.title || ('HTTP ' + res.status)) + '</span>';
         showToast('Close refused: ' + (data.detail || data.title || res.status), 'err');
       }
+    }
+
+    async function refreshAdminView() {
+      document.getElementById('adminTotalLabs').textContent = String(cachedLabs.length);
+      const tableEl = document.getElementById('adminLabsTableContainer');
+      if (cachedLabs.length === 0) {
+        tableEl.innerHTML = '<p class="muted"><em>No labs created yet across any class.</em></p>';
+      } else {
+        tableEl.innerHTML = '<div class="table-wrap"><table><thead><tr><th>Lab ID</th><th>Class</th><th>Name</th><th>Closes At</th><th>Cost Cap (USD)</th></tr></thead><tbody>' +
+          cachedLabs.map(l => '<tr><td><strong>#' + escapeHtml(l.id) + '</strong></td><td>Class ' + escapeHtml(l.classId) + '</td><td>' + escapeHtml(l.name || 'Lab') + '</td><td><code>' + escapeHtml(l.closesAt) + '</code></td><td>' + (l.costCapUsd !== undefined ? '$' + escapeHtml(l.costCapUsd) : '<span class="muted">default ($0.20)</span>') + '</td></tr>').join('') +
+          '</tbody></table></div>';
+      }
+
+      try {
+        const wRes = await fetch('/v1/ops/worker', { headers: { 'Authorization': 'Bearer ' + activeToken } });
+        if (wRes.ok) {
+          const w = await wRes.json();
+          adminWorkerRunning = Boolean(w.running);
+          const badge = document.getElementById('adminWorkerBadge');
+          badge.className = 'badge ' + (adminWorkerRunning ? 'badge-pass' : 'badge-violation');
+          badge.textContent = adminWorkerRunning ? 'Running' : 'Stopped';
+          document.getElementById('adminWorkerQueueSub').textContent = 'Queue depth: ' + (w.queueDepth ?? 0) + ' \u00b7 Active: ' + (w.processing ?? 0);
+          document.getElementById('adminWorkerToggleBtn').textContent = adminWorkerRunning ? 'Stop Worker' : 'Start Worker';
+        }
+      } catch (err) { /* ignore */ }
+
+      const appEl = document.getElementById('adminAppealsContainer');
+      if (currentLabId === null) {
+        appEl.innerHTML = '<p class="muted"><em>No lab selected.</em></p>';
+        return;
+      }
+      const aRes = await fetch('/v1/labs/' + currentLabId + '/appeals', {
+        headers: { 'Authorization': 'Bearer ' + activeToken }
+      });
+      if (!aRes.ok) {
+        appEl.innerHTML = '<p class="muted"><em>Unable to load appeals (HTTP ' + escapeHtml(aRes.status) + ').</em></p>';
+        return;
+      }
+      const aData = await aRes.json();
+      const appeals = aData.appeals || [];
+      if (appeals.length === 0) {
+        appEl.innerHTML = '<p class="muted"><em>No appeals submitted for Lab #' + escapeHtml(currentLabId) + '.</em></p>';
+      } else {
+        appEl.innerHTML = '<div class="table-wrap"><table><thead><tr><th>Appeal</th><th>Sub / Constraint</th><th>Status</th><th>Student Reason</th><th>Decision History</th></tr></thead><tbody>' +
+          appeals.map(ap => {
+            const cls = ap.status === 'accepted' ? 'badge-pass' : (ap.status === 'rejected' ? 'badge-violation' : 'badge-unsure');
+            const hist = (ap.history || []).map(h => '<div class="timeline-item"><strong>' + escapeHtml(h.decision) + '</strong> by TA #' + escapeHtml(h.decidedBy) + ' (' + escapeHtml(h.previousMark) + ' &rarr; ' + escapeHtml(h.newMark) + '): ' + escapeHtml(h.reason) + '</div>').join('');
+            return '<tr><td><strong>#' + escapeHtml(ap.id) + '</strong></td><td>Sub #' + escapeHtml(ap.submissionId) + ' &middot; <strong>' + escapeHtml(ap.constraintId) + '</strong></td><td><span class="badge ' + cls + '">' + escapeHtml(ap.status) + '</span></td><td>' + escapeHtml(ap.reason) + '</td><td>' + (hist || '<span class="muted">Pending</span>') + '</td></tr>';
+          }).join('') + '</tbody></table></div>';
+      }
+    }
+
+    async function toggleWorkerAdmin() {
+      const action = adminWorkerRunning ? 'stop' : 'start';
+      const res = await fetch('/v1/ops/worker/' + action, {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + activeToken }
+      });
+      let data = {};
+      try { data = await res.json(); } catch (err) { /* ignore */ }
+      if (!res.ok) {
+        showToast('Worker control refused: ' + (data.detail || data.title || res.status), 'err');
+        return;
+      }
+      showToast(data.running ? 'Judge worker started — draining queued submissions.' : 'Judge worker stopped — new submissions stay queued (Rule Q1).', 'ok');
+      await refreshAdminView();
     }
 
     async function publishLab() {

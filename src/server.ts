@@ -68,11 +68,27 @@ const worker = new JudgeWorker({
         labId: lab.id,
         timeoutMs: llmTimeoutMs,
         budget,
+        capUsdOverride: lab.costCapUsd,
         telemetry: telemetryHooks,
       },
     ),
 });
-worker.start();
+
+// Recover any persisted unjudged submissions from DATA_DIR/state.json before starting worker
+void store
+  .listUnjudgedSubmissions()
+  .then(async (pendingSubs) => {
+    for (const sub of pendingSubs) {
+      await queue.enqueue({
+        submissionId: sub.id,
+        labId: sub.labId,
+        code: sub.code,
+      });
+    }
+  })
+  .finally(() => {
+    worker.start();
+  });
 
 // Periodic SLO / oldest-job-age check even while jobs sit waiting in queue
 const sloTicker = setInterval(() => {
@@ -89,6 +105,7 @@ const app = buildApp({
   version,
   telemetry,
   capUsdPerLab: budget.capUsd,
+  worker,
 });
 
 telemetry.log({
