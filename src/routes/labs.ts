@@ -79,10 +79,22 @@ export function registerLabRoutes(
       return sendProblem(reply, "forbidden", "Only a teaching assistant can create a lab.");
     }
 
-    let body: { classId?: number; name?: string; statement?: string; closesAt?: string };
+    let body: {
+      classId?: number;
+      name?: string;
+      statement?: string;
+      closesAt?: string;
+      costCapUsd?: unknown;
+    };
     try {
       const parsed: unknown = JSON.parse(typeof req.body === "string" ? req.body : "{}");
-      body = parsed as { classId?: number; name?: string; statement?: string; closesAt?: string };
+      body = parsed as {
+        classId?: number;
+        name?: string;
+        statement?: string;
+        closesAt?: string;
+        costCapUsd?: unknown;
+      };
     } catch {
       return sendProblem(reply, "invalid-json", "Malformed JSON body.");
     }
@@ -93,6 +105,18 @@ export function registerLabRoutes(
 
     if (!(await store.isTaOfClass(user.id, body.classId))) {
       return sendProblem(reply, "forbidden", "You are not a TA of this class.");
+    }
+
+    let costCapUsd: number | undefined;
+    if (body.costCapUsd !== undefined && body.costCapUsd !== null) {
+      if (
+        typeof body.costCapUsd !== "number" ||
+        !Number.isFinite(body.costCapUsd) ||
+        body.costCapUsd <= 0
+      ) {
+        return sendProblem(reply, "validation", "costCapUsd must be a positive finite number.");
+      }
+      costCapUsd = body.costCapUsd;
     }
 
     const closesAt = body.closesAt
@@ -106,6 +130,7 @@ export function registerLabRoutes(
       name: body.name ?? "Sorting Lab",
       statement: body.statement ?? "",
       closesAt,
+      costCapUsd,
     });
 
     return reply.code(201).send(lab);

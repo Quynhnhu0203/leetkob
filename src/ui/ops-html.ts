@@ -189,20 +189,23 @@ export function renderOpsHtml(version: VersionInfo): string {
 
     async function loadDashboard() {
       if (!token) return;
-      const r = await api('/v1/ops/dashboard');
+      const [r, wRes] = await Promise.all([api('/v1/ops/dashboard'), api('/v1/ops/worker')]);
       const statusEl = document.getElementById('authStatus');
       if (!r.ok) {
         statusEl.innerHTML = '<span class="badge err">Auth failed (HTTP ' + esc(r.status) + ')</span> ' + esc(r.data.detail || r.data.title);
         return;
       }
       const d = r.data;
+      const workerBadge = wRes.ok
+        ? (wRes.data.running ? ' <span class="badge ok">WORKER ON</span>' : ' <span class="badge err">WORKER STOPPED</span>')
+        : '';
       statusEl.innerHTML = '<span class="badge ok">Connected (read-only)</span> Updated ' + esc(d.generatedAt);
       const sloBadge = d.slo.ok ? '<span class="badge ok">HEALTHY</span>' : '<span class="badge err">BREACHED</span>';
       const spendPct = d.model.capUsdPerLab > 0 ? Math.min(100, Math.round((d.model.spendUsd / d.model.capUsdPerLab) * 100)) : 0;
 
       document.getElementById('dashboardCards').innerHTML =
         '<div class="card"><div class="label">HTTP Traffic</div><div class="metric">' + esc(d.requests.total) + '</div><div class="muted">' + esc(d.requests.ratePerMin) + '/min &middot; 2xx: ' + esc(d.requests.status2xx) + ' &middot; 4xx: ' + esc(d.requests.status4xx) + ' &middot; 5xx: ' + esc(d.requests.status5xx) + ' (' + esc(d.requests.errorRatePct) + '%)</div></div>' +
-        '<div class="card"><div class="label">Queue Depth &amp; Oldest Job</div><div class="metric">' + esc(d.queue.depth) + ' queued</div><div class="muted">Active workers: ' + esc(d.queue.processing) + ' &middot; Oldest: ' + esc(d.queue.oldestJobAgeMs) + ' ms</div></div>' +
+        '<div class="card"><div class="label">Queue Depth &amp; Oldest Job</div><div class="metric">' + esc(d.queue.depth) + ' queued' + workerBadge + '</div><div class="muted">Active workers: ' + esc(d.queue.processing) + ' &middot; Oldest: ' + esc(d.queue.oldestJobAgeMs) + ' ms</div></div>' +
         '<div class="card"><div class="label">Judge Latency (E2E)</div><div class="metric">p95: ' + esc(d.judge.endToEndP95Ms) + ' ms</div><div class="muted">p50: ' + esc(d.judge.endToEndP50Ms) + ' ms &middot; Sandbox p95: ' + esc(d.judge.p95Ms) + ' ms &middot; Total: ' + esc(d.judge.count) + '</div></div>' +
         '<div class="card"><div class="label">Model Calls &amp; Latency</div><div class="metric">' + esc(d.model.calls) + ' calls</div><div class="muted">Avg: ' + esc(d.model.avgLatencyMs) + ' ms &middot; Err: ' + esc(d.model.errors) + ' &middot; Timeout: ' + esc(d.model.timeouts) + '</div></div>' +
         '<div class="card"><div class="label">Verdicts &amp; Unsure Share</div><div class="metric">' + esc(d.verdicts.unsureRatePct) + '% unsure</div><div class="muted">Pass: ' + esc(d.verdicts.pass) + ' &middot; Viol: ' + esc(d.verdicts.violation) + ' &middot; Unsure: ' + esc(d.verdicts.unsure) + '</div></div>' +

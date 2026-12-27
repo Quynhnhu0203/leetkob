@@ -5,6 +5,7 @@ import { buildDeploymentSeed } from "../../src/seed.js";
 import { InMemorySubmissionQueue } from "../../src/queue/queue.js";
 import { JudgeWorker } from "../../src/queue/worker.js";
 import { reviewSubmission } from "../../src/reviewer/pipeline.js";
+import { LabBudget } from "../../src/reviewer/budget.js";
 import { FakeModelClient } from "../../src/model/fake.js";
 
 const SEED: Seed = {
@@ -604,5 +605,198 @@ describe("PA#5 Criterion 2 — Publishing, Appeals, Marks & Real-Time Status", (
     expect(closeAfterPub.json<{ type: string }>().type).toBe(
       "https://leetkob.example/problems/lab-published",
     );
+  });
+
+  it("supports PA#6 live demo rules Q1 (admin worker stop -> submit -> start judged once) and G4 (per-lab low costCapUsd)", async () => {
+    const seed = buildDeploymentSeed({
+      ADMIN_TOKEN: "pa6-admin-tok",
+      TA_A_TOKEN: "pa6-ta1-tok",
+      STU1_TOKEN: "pa6-stu1-tok",
+      OBS_TOKEN: "pa6-obs-tok",
+    });
+    const store = new InMemoryStore(seed);
+    const queue = new InMemorySubmissionQueue();
+    const budget = new LabBudget(0.2);
+
+    let modelCalls = 0;
+    const fakeModel = new FakeModelClient(() => {
+      modelCalls++;
+      return JSON.stringify({
+        results: [{ constraint: "C2", verdict: "pass", evidence: [] }],
+      });
+    }, 0.002);
+
+    const worker = new JudgeWorker({
+      queue,
+      store,
+      pollIntervalMs: 15,
+      judgeFn: makeFakeJudge(),
+      reviewerFn: (code, lab, constraints) =>
+        reviewSubmission(
+          { statement: lab.statement ?? "", constraints, code },
+          {
+            model: fakeModel,
+            labId: lab.id,
+            budget,
+            capUsdOverride: (lab as { costCapUsd?: number }).costCapUsd,
+          },
+        ),
+    });
+    worker.start();
+
+    const app = buildApp({
+      store,
+      queue,
+      ...({ worker } as Record<string, unknown>),
+    });
+
+    try {
+      // 1. Validate costCapUsd on POST /v1/labs (0 or negative -> 400 validation)
+      const badCapRes = await app.inject({
+        method: "POST",
+        url: "/v1/labs",
+        headers: { authorization: "Bearer pa6-ta1-tok", "content-type": "application/json" },
+        payload: JSON.stringify({
+          classId: 1,
+          name: "Bad Cap Lab",
+          statement: "Sort.",
+          costCapUsd: -0.05,
+        }),
+      });
+      expect(badCapRes.statusCode).toBe(400);
+
+      // Create Lab A with a tiny per-lab cap ($0.0001) to trigger G4 live without changing global $0.20 cap
+      const lowCapLabRes = await app.inject({
+        method: "POST",
+        url: "/v1/labs",
+        headers: { authorization: "Bearer pa6-ta1-tok", "content-type": "application/json" },
+        payload: JSON.stringify({
+          classId: 1,
+          name: "Low Cap Lab (G4)",
+          statement: "Implement merge sort.",
+          costCapUsd: 0.0001,
+        }),
+      });
+      expect(lowCapLabRes.statusCode).toBe(201);
+      const lowCapLab = lowCapLabRes.json<{ id: number; costCapUsd?: number }>();
+      expect(lowCapLab.costCapUsd).toBe(0.0001);
+
+      await app.inject({
+        method: "POST",
+        url: `/v1/labs/${lowCapLab.id}/constraints`,
+        headers: { authorization: "Bearer pa6-ta1-tok", "content-type": "application/json" },
+        payload: JSON.stringify({ id: "C2", text: "Implement merge sort yourself.", deduction: 4 }),
+      });
+
+      // Create Lab B without costCapUsd -> uses default $0.20 budget
+      const normalLabRes = await app.inject({
+        method: "POST",
+        url: "/v1/labs",
+        headers: { authorization: "Bearer pa6-ta1-tok", "content-type": "application/json" },
+        payload: JSON.stringify({
+          classId: 1,
+          name: "Normal Cap Lab",
+          statement: "Implement merge sort.",
+        }),
+      });
+      expect(normalLabRes.statusCode).toBe(201);
+      const normalLab = normalLabRes.json<{ id: number }>();
+      await app.inject({
+        method: "POST",
+        url: `/v1/labs/${normalLab.id}/constraints`,
+        headers: { authorization: "Bearer pa6-ta1-tok", "content-type": "application/json" },
+        payload: JSON.stringify({ id: "C2", text: "Implement merge sort yourself.", deduction: 4 }),
+      });
+
+      // 2. Worker control auth checks: observer can GET (200), but only admin can POST stop/start
+      const obsGetWorker = await app.inject({
+        method: "GET",
+        url: "/v1/ops/worker",
+        headers: { authorization: "Bearer pa6-obs-tok" },
+      });
+      expect(obsGetWorker.statusCode).toBe(200);
+      expect(obsGetWorker.json<{ running: boolean }>().running).toBe(true);
+
+      for (const forbiddenToken of ["pa6-ta1-tok", "pa6-stu1-tok", "pa6-obs-tok"]) {
+        const res = await app.inject({
+          method: "POST",
+          url: "/v1/ops/worker/stop",
+          headers: { authorization: `Bearer ${forbiddenToken}` },
+        });
+        expect(res.statusCode).toBe(403);
+      }
+
+      // 3. Rule Q1 live: Admin stops worker -> Student submits -> stays queued -> Admin starts worker -> judged once
+      const stopRes = await app.inject({
+        method: "POST",
+        url: "/v1/ops/worker/stop",
+        headers: { authorization: "Bearer pa6-admin-tok" },
+      });
+      expect(stopRes.statusCode).toBe(200);
+      expect(stopRes.json<{ running: boolean }>().running).toBe(false);
+
+      const subLowRes = await app.inject({
+        method: "POST",
+        url: `/v1/labs/${lowCapLab.id}/submissions`,
+        headers: { authorization: "Bearer pa6-stu1-tok", "content-type": "application/json" },
+        payload: JSON.stringify({ code: "int main() { return 0; }" }),
+      });
+      expect(subLowRes.statusCode).toBe(202);
+      const subLow = subLowRes.json<{ id: number }>();
+
+      const subNormalRes = await app.inject({
+        method: "POST",
+        url: `/v1/labs/${normalLab.id}/submissions`,
+        headers: { authorization: "Bearer pa6-stu1-tok", "content-type": "application/json" },
+        payload: JSON.stringify({ code: "int main() { return 0; }" }),
+      });
+      expect(subNormalRes.statusCode).toBe(202);
+      const subNormal = subNormalRes.json<{ id: number }>();
+
+      // Wait longer than 3 poll cycles to confirm worker truly stays stopped
+      await new Promise((r) => setTimeout(r, 60));
+      const checkQueued = await app.inject({
+        method: "GET",
+        url: `/v1/submissions/${subLow.id}`,
+        headers: { authorization: "Bearer pa6-stu1-tok" },
+      });
+      expect(checkQueued.json<{ status: string }>().status).toBe("queued");
+
+      // Restart worker (call start twice to verify idempotency and judged-exactly-once)
+      const startRes = await app.inject({
+        method: "POST",
+        url: "/v1/ops/worker/start",
+        headers: { authorization: "Bearer pa6-admin-tok" },
+      });
+      expect(startRes.statusCode).toBe(200);
+      expect(startRes.json<{ running: boolean }>().running).toBe(true);
+      await app.inject({
+        method: "POST",
+        url: "/v1/ops/worker/start",
+        headers: { authorization: "Bearer pa6-admin-tok" },
+      });
+
+      // Wait for queue to drain
+      for (let i = 0; i < 40; i++) {
+        const s1 = await store.submission(subLow.id);
+        const s2 = await store.submission(subNormal.id);
+        if (s1?.status === "judged" && s2?.status === "judged") break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+
+      // Low-cap lab triggered cost_cap unsure without calling model; normal lab called model once
+      expect(modelCalls).toBe(1);
+      const lowReviews = await store.getReviewQueue(lowCapLab.id);
+      expect(lowReviews).toHaveLength(1);
+      expect(lowReviews[0]?.verdict).toBe("unsure");
+      expect(lowReviews[0]?.unsureReason).toBe("cost_cap");
+      expect(lowReviews[0]?.unsureDetail).toContain("0.0001");
+
+      const normalReviews = await store.getReviewQueue(normalLab.id);
+      expect(normalReviews).toHaveLength(1);
+      expect(normalReviews[0]?.verdict).toBe("pass");
+    } finally {
+      worker.stop();
+    }
   });
 });

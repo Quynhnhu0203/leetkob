@@ -32,11 +32,17 @@ export class LabBudget {
     return this.spent.get(labId) ?? 0;
   }
 
+  effectiveCapUsd(overrideCapUsd?: number): number {
+    return overrideCapUsd !== undefined && Number.isFinite(overrideCapUsd) && overrideCapUsd > 0
+      ? overrideCapUsd
+      : this.capUsd;
+  }
+
   /** Reserves the worst case for this prompt; undefined when the cap would be crossed. */
-  reserve(labId: number, prompt: string): number | undefined {
+  reserve(labId: number, prompt: string, overrideCapUsd?: number): number | undefined {
     const est = this.estimate(prompt);
     const after = this.spentUsd(labId) + est;
-    if (after > this.capUsd) return undefined;
+    if (after > this.effectiveCapUsd(overrideCapUsd)) return undefined;
     this.spent.set(labId, after);
     return est;
   }

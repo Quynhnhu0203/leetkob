@@ -62,6 +62,8 @@ export interface ReviewOptions {
   timeoutMs?: number | undefined;
   /** The per-lab cost cap; the server and the checker always pass one. */
   budget?: LabBudget | undefined;
+  /** Optional per-lab cap override configured by the TA when creating a lab. */
+  capUsdOverride?: number | undefined;
   /** Optional observability hooks for span/metric emission. */
   telemetry?: ReviewTelemetryHooks | undefined;
 }
@@ -170,7 +172,8 @@ async function judgeSemantic(
   const labId = options.labId ?? 0;
   let reserved = 0;
   if (budget) {
-    const r = budget.reserve(labId, buildModelPrompt(request));
+    const effectiveCap = budget.effectiveCapUsd(options.capUsdOverride);
+    const r = budget.reserve(labId, buildModelPrompt(request), options.capUsdOverride);
     if (r === undefined) {
       const t = Date.now();
       options.telemetry?.onModelCallDone?.({
@@ -185,9 +188,10 @@ async function judgeSemantic(
         timeout: false,
         skippedReason: "cost_cap",
       });
+      const capText = effectiveCap < 0.01 ? effectiveCap.toFixed(4) : effectiveCap.toFixed(2);
       const detail =
         `Cost cap for this lab reached: $${budget.spentUsd(labId).toFixed(4)} of ` +
-        `$${budget.capUsd.toFixed(2)} spent, so the model was not called. Review this ` +
+        `$${capText} spent, so the model was not called. Review this ` +
         `constraint by hand.`;
       return semantic.map((c) => unsure(c, "cost_cap", detail));
     }

@@ -1,4 +1,4 @@
-# Appeals, Published Marks & Real-Time Judge Status — contract, version 1.1
+# Appeals, Published Marks & Real-Time Judge Status — contract, version 1.2
 
 LeeTKOB · CSC13114 PA#5
 
@@ -106,3 +106,23 @@ Each entry in `history`:
 
 - Tokens with role `observer` are restricted to read-only observability and identity endpoints (`/v1/ops/*`, `/v1/me`, `/v1/version`).
 - Calling lab or grading endpoints (`GET /v1/labs`, `GET /v1/labs/{labId}`, submission, review, publish, or appeal routes) as `observer` returns `403 forbidden`.
+
+## 11. Optional Per-Lab Cost Cap (`costCapUsd` on `POST /v1/labs`)
+
+- `POST /v1/labs` accepts an optional `costCapUsd?: number` field alongside `classId`, `name`, `statement`, and `closesAt`.
+- **Validation:** When provided, `costCapUsd` must be a finite positive number (`costCapUsd > 0`); `0`, negative numbers, `NaN`, or non-numeric values return `400 validation`.
+- **Effect (Guardrail 4 / `G4`):** When `lab.costCapUsd` is set, the per-lab budget checks `lab.costCapUsd` for that lab instead of the server-wide default (`LLM_COST_CAP_USD_PER_LAB`, `$0.20`). Any semantic review whose worst-case reservation would cross that cap is skipped without calling the model and stored as `verdict: "unsure"` with `unsureReason: "cost_cap"`.
+
+## 12. Judge Worker Control (`GET /v1/ops/worker`, `POST /v1/ops/worker/stop`, `POST /v1/ops/worker/start`)
+
+- **`GET /v1/ops/worker`:**
+  - **Auth:** `admin` or `observer` (`401 unauthenticated` if missing/unknown token, `403 forbidden` for `ta` or `student`).
+  - **Response:** `200 OK` with `{ running: boolean, queueDepth: number, processing: number }`.
+- **`POST /v1/ops/worker/stop`:**
+  - **Auth:** `admin` only (`401 unauthenticated` if missing/unknown token, `403 forbidden` for `ta`, `student`, and read-only `observer`).
+  - **Effect:** Stops dequeuing new jobs from the submission queue while the HTTP server continues accepting `POST /v1/labs/{labId}/submissions` (idempotent if already stopped).
+  - **Response:** `200 OK` with `{ running: false, queueDepth: number, processing: number }`.
+- **`POST /v1/ops/worker/start`:**
+  - **Auth:** `admin` only (`401 unauthenticated`, `403 forbidden` for `ta`, `student`, `observer`).
+  - **Effect:** Resumes dequeuing and judging pending submissions (idempotent if already running). Every submission made while the worker was stopped is judged **exactly once** (`Q1`).
+  - **Response:** `200 OK` with `{ running: true, queueDepth: number, processing: number }`.

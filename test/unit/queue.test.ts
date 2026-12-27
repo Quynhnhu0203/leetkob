@@ -216,4 +216,59 @@ describe("Queue and Worker — judged exactly once", () => {
     });
     expect(badDeduction.statusCode).toBe(400);
   });
+
+  it("does not leak an uncancellable polling loop when stopped and restarted while a job is in flight", async () => {
+    const store = new InMemoryStore({
+      classes: [{ id: 1, taIds: [10] }],
+      labs: [{ id: 1, classId: 1, closesAt: new Date(Date.now() + 100000) }],
+    });
+    const queue = new InMemorySubmissionQueue();
+
+    let releaseFirstJob: (() => void) | undefined;
+    let firstStarted = false;
+    const worker = new JudgeWorker({
+      queue,
+      store,
+      pollIntervalMs: 15,
+      concurrency: 1,
+      judgeFn: async () => {
+        if (!firstStarted) {
+          firstStarted = true;
+          await new Promise<void>((resolve) => {
+            releaseFirstJob = resolve;
+          });
+        }
+        return {
+          verdict: "AC",
+          compileSuccess: true,
+          compileOutput: "",
+          testResults: [],
+        };
+      },
+    });
+
+    const sub1 = await store.createSubmission({ labId: 1, studentId: 201, code: "int main(){}" });
+    await queue.enqueue({ submissionId: sub1.id, labId: 1, code: sub1.code });
+    worker.start();
+
+    // Wait until sub1 is actively inside judgeFn
+    for (let i = 0; i < 30 && !firstStarted; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(firstStarted).toBe(true);
+
+    // Stop and immediately restart before sub1 finishes, then let sub1 finish within the 15ms poll window
+    worker.stop();
+    worker.start();
+    releaseFirstJob?.();
+    await new Promise((r) => setTimeout(r, 5));
+
+    // Now stop the worker again and enqueue sub2: no orphaned timer may dequeue sub2 while stopped!
+    worker.stop();
+    const sub2 = await store.createSubmission({ labId: 1, studentId: 201, code: "int main(){}" });
+    await queue.enqueue({ submissionId: sub2.id, labId: 1, code: sub2.code });
+
+    await new Promise((r) => setTimeout(r, 45));
+    expect((await store.submission(sub2.id))?.status).toBe("queued");
+  });
 });

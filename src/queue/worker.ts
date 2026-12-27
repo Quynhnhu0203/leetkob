@@ -33,6 +33,7 @@ export class JudgeWorker {
   private readonly telemetry?: TelemetryStore | undefined;
 
   private isRunning = false;
+  private runGeneration = 0;
   private timers: Array<NodeJS.Timeout | null> = [];
 
   constructor(options: WorkerOptions) {
@@ -52,14 +53,16 @@ export class JudgeWorker {
   start(): void {
     if (this.isRunning) return;
     this.isRunning = true;
+    const gen = ++this.runGeneration;
     this.timers = Array.from({ length: this.concurrency }, () => null);
     for (let slot = 0; slot < this.concurrency; slot++) {
-      this.scheduleNext(slot);
+      this.scheduleNext(slot, gen);
     }
   }
 
   stop(): void {
     this.isRunning = false;
+    this.runGeneration++;
     for (let i = 0; i < this.timers.length; i++) {
       const t = this.timers[i];
       if (t) {
@@ -69,12 +72,15 @@ export class JudgeWorker {
     }
   }
 
-  private scheduleNext(slot: number): void {
-    if (!this.isRunning) return;
+  private scheduleNext(slot: number, gen: number): void {
+    if (!this.isRunning || gen !== this.runGeneration) return;
+    const prev = this.timers[slot];
+    if (prev) clearTimeout(prev);
     const timer = setTimeout(() => {
+      if (!this.isRunning || gen !== this.runGeneration) return;
       void this.processNext().finally(() => {
-        if (this.isRunning) {
-          this.scheduleNext(slot);
+        if (this.isRunning && gen === this.runGeneration) {
+          this.scheduleNext(slot, gen);
         }
       });
     }, this.pollIntervalMs);

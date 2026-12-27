@@ -117,4 +117,37 @@ describe("PA#5 Criterion 1 — Version endpoint, 80 load accounts, observer role
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("recovers unjudged queued submissions and per-lab costCapUsd from snapshot on restart", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "leetkob-recover-"));
+    const snapshotPath = path.join(tmpDir, "state.json");
+    try {
+      const seed = buildDeploymentSeed({});
+      const store1 = new InMemoryStore(seed, { snapshotPath });
+      const lab = await store1.createLab({
+        classId: 1,
+        name: "Recovery Lab",
+        statement: "Sort",
+        closesAt: new Date("2026-12-31T10:00:00.000Z"),
+        ...({ costCapUsd: 0.005 } as Record<string, unknown>),
+      });
+      const queuedSub = await store1.createSubmission({
+        labId: lab.id,
+        studentId: 101,
+        code: "int main() { return 0; }",
+      });
+
+      const store2 = new InMemoryStore(seed, { snapshotPath }) as InMemoryStore & {
+        listUnjudgedSubmissions?: () => Promise<Array<{ id: number; labId: number; code: string }>>;
+      };
+      const loadedLab = (await store2.lab(lab.id)) as { costCapUsd?: number } | undefined;
+      expect(loadedLab?.costCapUsd).toBe(0.005);
+
+      const pending = await store2.listUnjudgedSubmissions?.();
+      expect(pending).toBeDefined();
+      expect(pending?.map((s) => s.id)).toEqual([queuedSub.id]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

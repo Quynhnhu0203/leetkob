@@ -4,7 +4,7 @@ import { registerPublish } from "./routes/publish.js";
 import { registerLabRoutes } from "./routes/labs.js";
 import { registerSubmissionRoutes } from "./routes/submissions.js";
 import { registerAppealRoutes } from "./routes/appeals.js";
-import { registerOpsRoutes } from "./routes/ops.js";
+import { registerOpsRoutes, type WorkerController } from "./routes/ops.js";
 import { InMemorySubmissionQueue, type SubmissionQueue } from "./queue/queue.js";
 import { TelemetryStore } from "./ops/telemetry.js";
 import { renderAppHtml } from "./ui/html.js";
@@ -19,6 +19,7 @@ export interface AppOptions {
   version?: VersionInfo;
   telemetry?: TelemetryStore;
   capUsdPerLab?: number;
+  worker?: WorkerController;
 }
 
 export function buildApp({
@@ -29,6 +30,7 @@ export function buildApp({
   version = getAppVersion(),
   telemetry,
   capUsdPerLab = 0.2,
+  worker,
 }: AppOptions): FastifyInstance {
   const app = Fastify({ logger });
   const activeQueue = queue ?? new InMemorySubmissionQueue();
@@ -61,7 +63,7 @@ export function buildApp({
   registerLabRoutes(app, store, now);
   registerSubmissionRoutes(app, store, activeQueue, now, activeTelemetry);
   registerAppealRoutes(app, store, now);
-  registerOpsRoutes(app, store, activeQueue, activeTelemetry, version, capUsdPerLab);
+  registerOpsRoutes(app, store, activeQueue, activeTelemetry, version, capUsdPerLab, worker);
 
   app.setNotFoundHandler((_req, reply) => sendProblem(reply, "not-found", "No such resource."));
 
