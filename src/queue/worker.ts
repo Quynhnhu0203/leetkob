@@ -348,6 +348,7 @@ export class JudgeWorker {
         traceId,
         judgeMs: judgeEndMs - judgeStartMs,
         endToEndMs: Math.max(0, saveEndMs - sub.submittedAt.getTime()),
+        testVerdict: judgeRes.verdict,
         verdicts: formattedVerdicts,
       });
 
