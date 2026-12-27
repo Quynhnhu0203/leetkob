@@ -135,21 +135,15 @@ export async function runChecker(options: CheckerOptions): Promise<PredictionLin
   return predictions;
 }
 
-// CLI runner when invoked directly
-async function main() {
-  if (process.env.MODEL_OFF !== "1") {
-    try {
-      process.loadEnvFile();
-    } catch {
-      // .env optional
-    }
-  }
-
-  const args = process.argv.slice(2);
+export function parseCheckerArgs(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+): CheckerOptions {
   let dataDir = ".";
   let outputFile = "predictions.jsonl";
   let logFile: string | undefined;
-  let delayMs = Number(process.env.LLM_DELAY_MS) || 0;
+  let delayMs = Number(env.LLM_DELAY_MS) || 0;
+  let modelOff = env.MODEL_OFF === "1" ? true : undefined;
 
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--data" && args[i + 1]) {
@@ -160,12 +154,28 @@ async function main() {
       logFile = args[++i]!;
     } else if (args[i] === "--delay-ms" && args[i + 1]) {
       delayMs = Number(args[++i]!) || 0;
+    } else if (args[i] === "--model-off") {
+      modelOff = true;
     }
   }
 
-  const rawTimeout = Number(process.env.LLM_TIMEOUT_MS);
+  const rawTimeout = Number(env.LLM_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : undefined;
-  await runChecker({ dataDir, outputFile, logFile, delayMs, timeoutMs });
+  return { dataDir, outputFile, logFile, delayMs, timeoutMs, modelOff };
+}
+
+// CLI runner when invoked directly
+async function main() {
+  const args = process.argv.slice(2);
+  if (!args.includes("--model-off") && process.env.MODEL_OFF !== "1") {
+    try {
+      process.loadEnvFile();
+    } catch {
+      // .env optional
+    }
+  }
+
+  await runChecker(parseCheckerArgs(args, process.env));
 }
 
 const isDirectRun =
