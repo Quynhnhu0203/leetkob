@@ -4,7 +4,7 @@ Constraint review for C++ lab submissions: hard rules first, then an LLM, then t
 publishes marks. CSC13114 class project (brief: LeeTKOB — the class project), team
 23120068 · 23120069 · 23120078.
 
-Status: **PA#4 — Eval, guardrails, human gate and red-team.** Hard rules first, then Google Gemini (`gemini-3.8-flash` + fallback chain) behind all five §3 guardrails, real-model `eval-gate` in CI, queued sandbox judging, TA review queue (every violation, every unsure, and a server-drawn random 10% of passes), and API-enforced mark publishing.
+Status: **PA#6 — Final build, appeals, real-time SSE, observability, and live demo hardening.** Hard rules first, then Google Gemini (`gemini-3.8-flash` + fallback chain) behind all five §3 guardrails, real-model `eval-gate` in CI, queued sandbox judging, TA review queue (every violation, every unsure, and a server-drawn random 10% of passes), API-enforced mark publishing, post-publish appeals, `/ops` observability + SLO/WA-CE alerts, and `admin` worker stop/start controls.
 
 ## Quick start (fresh clone)
 
@@ -146,12 +146,17 @@ src/reviewer/pipeline.ts    Unified reviewSubmission() pipeline for server and C
 src/reviewer/schema.ts      Guardrail 1: strict bare-JSON schema parser
 src/reviewer/evidence.ts    Guardrail 2: stripped-code verification & original-line mapping
 src/reviewer/budget.ts      Guardrail 4: per-lab USD cost cap reservation & settlement
+src/ops/telemetry.ts     Structured logs, traces, Prometheus metrics, SLO & WA/CE spike alerts
 src/model/                  Comment/ID stripper, prompt builder, Gemini client + call log
-src/routes/                 /v1 labs, submissions, reviews, publish endpoints
-src/ui/html.ts              Single-page TA & student demo UI (FAQ-06/08/09)
-tools/                      Proxy probe, repeated-eval runner, and live PA#4 verifier
+src/routes/                 /v1 labs, submissions (+SSE), reviews, publish, appeals, ops endpoints
+src/ui/html.ts              Single-page Admin, TA & student demo UI (FAQ-06/08/09)
+src/ui/ops-html.ts          Read-only /ops observability console
+load/                       80-submission Docker load container & measured Azure results
+tools/                      Proxy probe, repeated-eval runner, live PA#4/PA#5/PA#6 verifiers
 test/attacks/            9 C++ attack submissions testing sandbox minimums
 test/unit/               Unit tests
 test/contract/           Contract tests
 docs/contract/           Endpoint contracts
+docs/postmortem/         Incident post-mortem (sandbox stdin & image pull)
+docs/PA6-ORAL-RUNBOOK.md PA#6 final demo & individual oral runbook
 ```

@@ -47,7 +47,7 @@ All timestamps are in Vietnam Standard Time (`+07:00`) and match git commit meta
 - **Detection delay:** 6 days from initial latent introduction (`5f0de4e`) because the earliest test suite did not execute containers; **67 minutes** from enabling live Docker execution (`c5d9c47` 18:54:50) to the first red CI job (20:01:55), because `c5d9c47` was not pushed on its own; the fix landed 17 minutes after that. The `--pull=never` timeout was visible on the merge run itself (23:32 on 2026-11-28); GitHub's failure e-mail was the only signal and there was no alert on a red `main`, so it stayed red for ~15 hours until the fix merged.
 - **Would our Criterion 3 alert catch it today?**
   - **Registry pull hang:** **Yes.** A container stall waiting on Docker Hub pushes `endToEndMs` past the 60s SLO threshold and `oldestJobAgeMs` past 45s, firing both `slo_judge_latency` and `queue_oldest_job_age` alerts in `/ops` (`src/ops/telemetry.ts`) with matching structured `warn` logs.
-  - **Silent stdin drop (`WA`):** Caught immediately before deployment by the required CI `sandbox` baseline `AC` test + `expect(args).toContain("-i")` (`bf0d372`), and visible in `/ops` traces (`sandbox.run` span marked `status: "error", verdict: "WA"`). A dedicated production `WA`-rate spike alert is tracked in Follow-up below.
+  - **Silent stdin drop (`WA`):** Caught immediately before deployment by the required CI `sandbox` baseline `AC` test + `expect(args).toContain("-i")` (`bf0d372`), and visible in `/ops` traces (`sandbox.run` span marked `status: "error", verdict: "WA"`). The 5-minute rolling `WA`/`CE` spike alert (`sandbox_wa_ce_spike` in `src/ops/telemetry.ts`, `> 50%` over 5m with `minSamples = 5`) is now active in production telemetry (`21c2921`).
 
 ---
 
@@ -75,9 +75,9 @@ Three technical mechanisms combined:
 
 ## 7. Follow-up
 
-| Action                                                                                                      | Owner    | Status | Evidence                                                         |
-| ----------------------------------------------------------------------------------------------------------- | -------- | ------ | ---------------------------------------------------------------- |
-| Assert `-i` and `--pull=never` in `buildDockerRunArgs` unit tests so regressions fail offline in <1s        | 23120068 | Done   | Commits `bf0d372`, `0b88500` (PR #18 `0cfe593`)                  |
-| Require `isSandboxImageAvailable()` when `REQUIRE_DOCKER=1` and gate `sandbox` job in CI                    | 23120078 | Done   | Commit `bf0d372`, `.github/workflows/ci.yml`                     |
-| Emit `sandbox.compile` / `sandbox.run` trace spans + `slo_judge_latency` / `queue_oldest_job_age` alerts    | 23120069 | Done   | Commit `568d618` (`src/ops/telemetry.ts`, `src/queue/worker.ts`) |
-| Add a production `WA`/`CE` spike alert (`> 50%` over 5m window) to detect silent I/O failures automatically | 23120068 | Open   | Planned post-PA#5 in `src/ops/telemetry.ts`                      |
+| Action                                                                                                      | Owner    | Status | Evidence                                                                                                        |
+| ----------------------------------------------------------------------------------------------------------- | -------- | ------ | --------------------------------------------------------------------------------------------------------------- |
+| Assert `-i` and `--pull=never` in `buildDockerRunArgs` unit tests so regressions fail offline in <1s        | 23120068 | Done   | Commits `bf0d372`, `0b88500` (PR #18 `0cfe593`)                                                                 |
+| Require `isSandboxImageAvailable()` when `REQUIRE_DOCKER=1` and gate `sandbox` job in CI                    | 23120078 | Done   | Commit `bf0d372`, `.github/workflows/ci.yml`                                                                    |
+| Emit `sandbox.compile` / `sandbox.run` trace spans + `slo_judge_latency` / `queue_oldest_job_age` alerts    | 23120069 | Done   | Commit `568d618` (`src/ops/telemetry.ts`, `src/queue/worker.ts`)                                                |
+| Add a production `WA`/`CE` spike alert (`> 50%` over 5m window) to detect silent I/O failures automatically | 23120078 | Done   | Commits `596cce4`, `21c2921` (`src/ops/telemetry.ts`, `src/queue/worker.ts`, `test/unit/observability.test.ts`) |
