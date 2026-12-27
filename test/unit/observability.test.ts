@@ -422,4 +422,74 @@ describe("PA#5 Criterion 3 — Structured Logs, Distributed Traces, Metrics, SLO
         .filter((a) => a.rule === "sandbox_wa_ce_spike" && a.status === "resolved"),
     ).toHaveLength(2);
   });
+
+  it("exposes 5m WA/CE metrics in dashboard snapshot and renders them on /ops HTML", () => {
+    let nowMs = Date.parse("2026-12-27T11:00:00.000Z");
+    const telemetry = new TelemetryStore({
+      sloJudgeMs: 60_000,
+      now: () => new Date(nowMs),
+    });
+
+    for (let i = 1; i <= 4; i++) {
+      nowMs += 1_000;
+      telemetry.recordJudgeCompletion({
+        submissionId: 400 + i,
+        judgeMs: 100,
+        endToEndMs: 120,
+        testVerdict: "WA",
+        verdicts: [{ verdict: "pass" }],
+      });
+    }
+    nowMs += 1_000;
+    telemetry.recordJudgeCompletion({
+      submissionId: 405,
+      judgeMs: 100,
+      endToEndMs: 120,
+      testVerdict: "CE",
+      verdicts: [{ verdict: "pass" }],
+    });
+
+    const dashSpike = telemetry.getDashboard({
+      queueDepth: 0,
+      processing: 0,
+      oldestJobAgeMs: 0,
+      capUsdPerLab: 0.2,
+    });
+    const judgeSpike = dashSpike.judge as unknown as Record<string, unknown>;
+    expect(judgeSpike.waCeRate5mPct).toBe(100);
+    expect(judgeSpike.waCeCount5m).toBe(5);
+    expect(judgeSpike.waCeSamples5m).toBe(5);
+
+    for (let i = 1; i <= 5; i++) {
+      nowMs += 1_000;
+      telemetry.recordJudgeCompletion({
+        submissionId: 410 + i,
+        judgeMs: 100,
+        endToEndMs: 120,
+        testVerdict: "AC",
+        verdicts: [{ verdict: "pass" }],
+      });
+    }
+    const dashRecovered = telemetry.getDashboard({
+      queueDepth: 0,
+      processing: 0,
+      oldestJobAgeMs: 0,
+      capUsdPerLab: 0.2,
+    });
+    const judgeRecovered = dashRecovered.judge as unknown as Record<string, unknown>;
+    expect(judgeRecovered.waCeRate5mPct).toBe(50);
+    expect(judgeRecovered.waCeCount5m).toBe(5);
+    expect(judgeRecovered.waCeSamples5m).toBe(10);
+
+    const html = renderOpsHtml({
+      commit: "abc1234",
+      tag: "pa6",
+      builtAt: "2026-12-27T11:00:00.000Z",
+      nodeVersion: "v22.14.0",
+    });
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+    expect(scripts).toHaveLength(1);
+    expect(() => new Script(scripts[0] ?? "")).not.toThrow();
+    expect(html).toContain("waCeRate5mPct");
+  });
 });
