@@ -54,6 +54,8 @@ npx tsx src/checker-cli.ts --data eval --output predictions.jsonl --log call-log
 
 # Model OFF (hard rules only, semantic constraints output unsure, zero network):
 MODEL_OFF=1 npx tsx src/checker-cli.ts --data eval --output predictions.jsonl
+# Cross-platform / Windows PowerShell equivalent:
+npx tsx src/checker-cli.ts --data eval --output predictions.jsonl --model-off
 
 # Build standalone checker container image:
 docker build -f Dockerfile.checker -t leetkob-checker .

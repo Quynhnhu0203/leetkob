@@ -19,11 +19,17 @@ Oral Date: **Thursday, January 7, 2027, from 08:00** (Google Meet, share entire 
    - **Window 5 — TA Class 2 (`ta_b`):** `/ui` signed in with `TA_B_TOKEN` (proves `T1` / `H3` class isolation: sees 0 labs from Class 1; direct API request returns `404 not-found`).
 3. **Terminal Ready at Repo Root (`d:\leetkob` or Linux/macOS clone):**
    - `git log -1`
-   - Ready command for `F10` (`MODEL_OFF=1`):
-     ```bash
-     MODEL_OFF=1 npx tsx src/checker-cli.ts --data eval --output /tmp/pa6-off.jsonl
-     node eval/eval.mjs --data eval --predictions /tmp/pa6-off.jsonl
-     ```
+   - Ready command for `F10` (`MODEL_OFF=1` / `--model-off`):
+     - Bash / Linux / macOS:
+       ```bash
+       MODEL_OFF=1 npx tsx src/checker-cli.ts --data eval --output /tmp/pa6-off.jsonl
+       node eval/eval.mjs --data eval --predictions /tmp/pa6-off.jsonl
+       ```
+     - Windows PowerShell:
+       ```powershell
+       npx tsx src/checker-cli.ts --data eval --output "$env:TEMP\pa6-off.jsonl" --model-off
+       node eval/eval.mjs --data eval --predictions "$env:TEMP\pa6-off.jsonl"
+       ```
    - Post-Dec-30 redeploy smoke check (`tools/verify-live-pa6.mjs`, using `ACCESS.md` tokens):
      ```bash
      ADMIN_TOKEN=... TA_TOKEN=... TA_B_TOKEN=... STU1_TOKEN=... STU2_TOKEN=... OBS_TOKEN=... EXPECT_COMMIT=<hash> \

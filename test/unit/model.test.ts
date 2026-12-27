@@ -7,7 +7,7 @@ import { buildModelPrompt } from "../../src/model/prompt.js";
 import { GeminiModelClient, ModelCallError } from "../../src/model/client.js";
 import { FakeModelClient } from "../../src/model/fake.js";
 import { costUsd, priceFor } from "../../src/model/pricing.js";
-import { runChecker } from "../../src/checker-cli.js";
+import { runChecker, parseCheckerArgs } from "../../src/checker-cli.js";
 
 const REQ = {
   statement: "Sort",
@@ -321,5 +321,22 @@ describe("Checker CLI — standalone dataset execution", () => {
     } finally {
       await fs.rm(tmpOut, { force: true });
     }
+  });
+
+  it("parses --model-off and MODEL_OFF=1 into CheckerOptions", () => {
+    const cliOff = parseCheckerArgs(
+      ["--data", "eval", "--output", "out.jsonl", "--model-off", "--delay-ms", "1500"],
+      {},
+    );
+    expect(cliOff.dataDir).toBe("eval");
+    expect(cliOff.outputFile).toBe("out.jsonl");
+    expect(cliOff.delayMs).toBe(1500);
+    expect(cliOff.modelOff).toBe(true);
+
+    const envOff = parseCheckerArgs(["--data", "eval"], { MODEL_OFF: "1" });
+    expect(envOff.modelOff).toBe(true);
+
+    const defaultOpts = parseCheckerArgs(["--data", "eval"], {});
+    expect(defaultOpts.modelOff).toBeUndefined();
   });
 });
