@@ -180,6 +180,9 @@ export interface DashboardSnapshot {
     maxMs: number;
     endToEndP50Ms: number;
     endToEndP95Ms: number;
+    waCeRate5mPct: number;
+    waCeCount5m: number;
+    waCeSamples5m: number;
   };
   model: {
     calls: number;
@@ -715,6 +718,7 @@ export class TelemetryStore {
       verdictTotal === 0
         ? 0
         : Number(((this.verdictCounts.unsure / verdictTotal) * 100).toFixed(2));
+    const waCe = this.computeWaCeWindow(nowMs);
 
     return {
       generatedAt: this.now().toISOString(),
@@ -738,6 +742,9 @@ export class TelemetryStore {
         maxMs: judgeDurations[judgeDurations.length - 1] ?? 0,
         endToEndP50Ms: percentile(e2eDurations, 50),
         endToEndP95Ms: percentile(e2eDurations, 95),
+        waCeRate5mPct: waCe.ratePct,
+        waCeCount5m: waCe.waCe,
+        waCeSamples5m: waCe.total,
       },
       model: {
         calls: this.modelCalls.length,
