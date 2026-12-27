@@ -24,6 +24,11 @@ Oral Date: **Thursday, January 7, 2027, from 08:00** (Google Meet, share entire 
      MODEL_OFF=1 npx tsx src/checker-cli.ts --data eval --output /tmp/pa6-off.jsonl
      node eval/eval.mjs --data eval --predictions /tmp/pa6-off.jsonl
      ```
+   - Post-Dec-30 redeploy smoke check (`tools/verify-live-pa6.mjs`, using `ACCESS.md` tokens):
+     ```bash
+     ADMIN_TOKEN=... TA_TOKEN=... TA_B_TOKEN=... STU1_TOKEN=... STU2_TOKEN=... OBS_TOKEN=... EXPECT_COMMIT=<hash> \
+       node tools/verify-live-pa6.mjs https://leetkob-web.japaneast.cloudapp.azure.com
+     ```
 
 ---
 
@@ -65,7 +70,7 @@ Keep these exact repo files/commits open in browser/editor tabs (no slides):
 | Row      | Pts | Exact Evidence to Show on Screen                                                                                                                                                                                                                                                                                             |
 | -------- | --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **W1.1** | 4   | Written brief [`docs/briefs/pa6-live-demo-hardening.md`](briefs/pa6-live-demo-hardening.md) (`b1d1328`): goal (`F1`, `Q1`, `G4`), allowed files, untouchable tests/eval, acceptance criteria.                                                                                                                                |
-| **W1.2** | 2   | Baseline commit `b1d1328` before code handoff (`git diff b1d1328..e5179ad`), isolating contract (`f7081f3`), red tests (`b46e3ee`), and assistant implementation (`e5179ad`).                                                                                                                                                |
+| **W1.2** | 2   | Baseline commit `b1d1328` (committed written brief on top of `064a62d` `pa5` branch base) before code handoff (`git diff b1d1328..e5179ad`), isolating contract (`f7081f3`), red tests (`b46e3ee`), and assistant implementation (`e5179ad`).                                                                                |
 | **W1.3** | 4   | Automated check output (`npm run check`: 157 unit + 76 contract tests green, plus GitHub Actions PR run) verifying contract, unit, sandbox, checker-image, and `eval-gate`.                                                                                                                                                  |
 | **W1.4** | 4   | Code changed after reviewing assistant output: commit `36c4550` fixing `JudgeWorker` `stop → start` generation timer leak in `e5179ad` (plus PR #27 `2f1861e` fixing flapping alert, PR #18 `0b88500` rejecting 30s timeout for `--pull=never`).                                                                             |
 | **W1.5** | 2   | Matching [`AI-LOG.md`](../AI-LOG.md) entry `#37` (for `b1d1328..36c4550`), `#35` (for `2f1861e`), and `#21` (for `0b88500`).                                                                                                                                                                                                 |
@@ -89,7 +94,7 @@ Keep these exact repo files/commits open in browser/editor tabs (no slides):
 2. **Real-Time Stream:** [`src/routes/submissions.ts`](../src/routes/submissions.ts) (`GET /v1/submissions/:id/events`) — subscribes to `store.onSubmissionStatus` and pushes SSE `event: status` frames (`queued → judging → judged`).
 3. **Worker & Docker Sandbox:** [`src/queue/worker.ts`](../src/queue/worker.ts) (`JudgeWorker`) — pops job up to `JUDGE_CONCURRENCY`, calls `judgeInSandbox` in [`src/sandbox/runner.ts`](../src/sandbox/runner.ts) (`docker run -i --init --pull=never --network none --ulimit cpu --memory 256m --memory-swap 256m --pids-limit 16 --user 1000:1000 --cap-drop ALL --read-only`), compiles with `g++ -std=c++17 -O2`, runs each test case, and compares stdout token-by-token.
 4. **Hard Rules First:** If `AC`, worker calls `reviewSubmission` in [`src/reviewer/pipeline.ts`](../src/reviewer/pipeline.ts). Constraints starting with `"Do not use"` / `"Do not call"` with backticked identifiers go to [`src/reviewer/hard-rules.ts`](../src/reviewer/hard-rules.ts) (strips comments/strings, tracks namespaces & `userDefinedSymbols`), **skipping the model completely**.
-5. **Model & 5 Guardrails:** Remaining semantic constraints have comments & student names/IDs stripped ([`src/reviewer/sanitize.ts`](../src/reviewer/sanitize.ts)), budget reserved in [`src/reviewer/budget.ts`](../src/reviewer/budget.ts) (**G4**), called with timeout (**G3**) via [`src/model/client.ts`](../src/model/client.ts), schema-validated in [`src/reviewer/schema.ts`](../src/reviewer/schema.ts) (**G1**, **G5** no deduction field accepted), and exact evidence lines verified against stripped code in [`src/reviewer/evidence.ts`](../src/reviewer/evidence.ts) (**G2**).
+5. **Model & 5 Guardrails:** Remaining semantic constraints have comments & student names/IDs stripped (`stripCodeForModel` in [`src/model/stripper.ts`](../src/model/stripper.ts)), budget reserved in [`src/reviewer/budget.ts`](../src/reviewer/budget.ts) (**G4**), called with timeout (**G3**) via [`src/model/client.ts`](../src/model/client.ts), schema-validated in [`src/reviewer/schema.ts`](../src/reviewer/schema.ts) (**G1**, **G5** no deduction field accepted), and exact evidence lines verified against stripped code in [`src/reviewer/evidence.ts`](../src/reviewer/evidence.ts) (**G2**).
 6. **Review Queue & Publish:** `store.setSubmissionJudged` queues every `violation` and `unsure` immediately (`pass` waits until lab closes, when `drawPassSample()` picks `ceil(10%)` via Fisher–Yates). Only `POST /v1/labs/:labId/publish` ([`src/routes/publish.ts`](../src/routes/publish.ts)) exposes marks (`max(0, 10 - deductions)`, `FAQ-11`) and opens the 7-day appeal window ([`src/routes/appeals.ts`](../src/routes/appeals.ts)).
 
 ### Area B — Key Architecture Trade-Offs ("Why this and not X?")
@@ -105,6 +110,7 @@ Keep these exact repo files/commits open in browser/editor tabs (no slides):
   - _Part 1 (2026-11-25, CI run `45619240393`):_ Missing `-i` on `docker run` closed stdin so `std::cin` read EOF (`WA` on baseline), `attack-8` used `stat("/root")` which exists mode `0700` on every Alpine image, and `test` job checked `docker info` without checking `docker image inspect leetkob-sandbox:latest`. Fixed in `bf0d372`.
   - _Part 2 (2026-11-28, CI run `46165661290`):_ Without `--pull=never`, missing local image caused `docker run` to query Docker Hub and time out at 5000ms (also a supply-chain risk!). Fixed in `0b88500` after rejecting Claude's 30s timeout suggestion (`AI-LOG #21`).
 - **Live Load Alert Flapping (`AI-LOG #35`, PR #27 `2f1861e`):** Caught during the first 80-submission Azure run (`2026-12-23T09:05:48Z`): `recordJudgeCompletion` called `evaluateSlo(0)`, falsely resolving `queue_oldest_job_age` on every completed job while 72 jobs waited.
+- **Post-Mortem Follow-Up Closed (`AI-LOG #38`, `596cce4` / `21c2921`):** Added `sandbox_wa_ce_spike` (`> 50%` `WA`/`CE` over a 5m rolling window with `minSamples = 5`, tested in `test/unit/observability.test.ts`) to catch silent sandbox I/O failures automatically without affecting `slo.ok`.
 
 ### Area D — Given a C++ Input & Constraints in the Oral
 

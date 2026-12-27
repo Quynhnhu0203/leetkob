@@ -295,4 +295,131 @@ describe("PA#5 Criterion 3 — Structured Logs, Distributed Traces, Metrics, SLO
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("fires and resolves sandbox_wa_ce_spike alert when WA/CE exceeds 50% over 5m window without affecting latency SLO", async () => {
+    let nowMs = Date.parse("2026-12-27T10:00:00.000Z");
+    let currentVerdict: "AC" | "WA" | "CE" = "WA";
+
+    const store = new InMemoryStore(buildDeploymentSeed());
+    const queue = new InMemorySubmissionQueue();
+    const telemetry = new TelemetryStore({
+      sloJudgeMs: 60_000,
+      now: () => new Date(nowMs),
+    });
+
+    const lab = await store.createLab({
+      classId: 1,
+      name: "WA/CE Spike Lab",
+      statement: "Implement merge sort.",
+      closesAt: new Date(nowMs + 3_600_000),
+    });
+
+    const worker = new JudgeWorker({
+      queue,
+      store,
+      telemetry,
+      judgeFn: () =>
+        Promise.resolve({
+          verdict: currentVerdict,
+          compileSuccess: currentVerdict !== "CE",
+          compileOutput: currentVerdict === "CE" ? "error: syntax" : "",
+          compileMs: 50,
+          runMs: currentVerdict === "CE" ? 0 : 40,
+          testResults:
+            currentVerdict === "CE" ? [] : [{ testId: 1, verdict: currentVerdict, timeMs: 40 }],
+        }),
+    });
+
+    async function submitAndJudge(verdict: "AC" | "WA" | "CE"): Promise<void> {
+      currentVerdict = verdict;
+      nowMs += 1_000;
+      const { submission } = await store.createSubmissionIdempotent({
+        labId: lab.id,
+        studentId: 101,
+        code: "int main() { return 0; }",
+      });
+      await queue.enqueue({
+        submissionId: submission.id,
+        labId: lab.id,
+        code: submission.code,
+      });
+      await worker.processNext();
+    }
+
+    // Below min-sample guard (4 submissions: 3 WA + 1 CE = 100%, but < 5 samples)
+    await submitAndJudge("WA");
+    await submitAndJudge("WA");
+    await submitAndJudge("WA");
+    await submitAndJudge("CE");
+    expect(telemetry.getAlerts().filter((a) => a.rule === "sandbox_wa_ce_spike")).toEqual([]);
+
+    // 5th submission (5/5 = 100% > 50% in 5m) fires sandbox_wa_ce_spike
+    await submitAndJudge("WA");
+    const firingAlerts = telemetry
+      .getAlerts()
+      .filter((a) => a.rule === "sandbox_wa_ce_spike" && a.status === "firing");
+    expect(firingAlerts).toHaveLength(1);
+    expect(firingAlerts[0]?.value).toBe(100);
+    expect(firingAlerts[0]?.threshold).toBe(50);
+    expect(firingAlerts[0]?.unit).toBe("%");
+
+    const firingLogs = telemetry
+      .queryLogs({ level: "warn" })
+      .filter((l) => l.event === "alert.firing:sandbox_wa_ce_spike");
+    expect(firingLogs).toHaveLength(1);
+    expect(firingLogs[0]?.time).toBe(firingAlerts[0]?.time);
+
+    const dashFiring = telemetry.getDashboard({
+      queueDepth: 0,
+      processing: 0,
+      oldestJobAgeMs: 0,
+      capUsdPerLab: 0.2,
+    });
+    expect(dashFiring.slo.ok).toBe(true);
+    expect(dashFiring.slo.activeAlerts.map((a) => a.rule)).toContain("sandbox_wa_ce_spike");
+    expect(telemetry.toPrometheusText(dashFiring)).toContain("leetkob_sandbox_wa_ce_ratio_5m 1");
+
+    // Recovery via 5 AC submissions in the same 5m window (5/10 = 50% <= 50%)
+    for (let i = 0; i < 5; i++) {
+      await submitAndJudge("AC");
+    }
+    const resolvedAlerts = telemetry
+      .getAlerts()
+      .filter((a) => a.rule === "sandbox_wa_ce_spike" && a.status === "resolved");
+    expect(resolvedAlerts).toHaveLength(1);
+    expect(resolvedAlerts[0]?.value).toBe(50);
+
+    const resolvedLogs = telemetry
+      .queryLogs({ level: "info" })
+      .filter((l) => l.event === "alert.resolved:sandbox_wa_ce_spike");
+    expect(resolvedLogs).toHaveLength(1);
+    expect(resolvedLogs[0]?.time).toBe(resolvedAlerts[0]?.time);
+
+    const dashRecovered = telemetry.getDashboard({
+      queueDepth: 0,
+      processing: 0,
+      oldestJobAgeMs: 0,
+      capUsdPerLab: 0.2,
+    });
+    expect(dashRecovered.slo.activeAlerts.map((a) => a.rule)).not.toContain("sandbox_wa_ce_spike");
+
+    // Window expiry recovery: advance 6m, fire 5 CE submissions, then age out > 5m
+    nowMs += 6 * 60_000;
+    for (let i = 0; i < 5; i++) {
+      await submitAndJudge("CE");
+    }
+    expect(
+      telemetry
+        .getAlerts()
+        .filter((a) => a.rule === "sandbox_wa_ce_spike" && a.status === "firing"),
+    ).toHaveLength(2);
+
+    nowMs += 5 * 60_000 + 1_000;
+    telemetry.evaluateSlo(0);
+    expect(
+      telemetry
+        .getAlerts()
+        .filter((a) => a.rule === "sandbox_wa_ce_spike" && a.status === "resolved"),
+    ).toHaveLength(2);
+  });
 });

@@ -51,6 +51,9 @@ export interface TelemetryOptions {
   sloTargetPct?: number | undefined;
   sloWindowMs?: number | undefined;
   queueAgeAlertMs?: number | undefined;
+  waCeSpikeWindowMs?: number | undefined;
+  waCeSpikeThresholdPct?: number | undefined;
+  waCeSpikeMinSamples?: number | undefined;
   webhookUrl?: string | undefined;
   maxLogs?: number | undefined;
   maxSpans?: number | undefined;
@@ -139,6 +142,7 @@ interface JudgeSample {
   endToEndMs: number;
   submissionId: number;
   traceId?: string | undefined;
+  testVerdict?: string | undefined;
 }
 
 interface ModelSample {
@@ -224,6 +228,9 @@ export class TelemetryStore {
   private readonly sloTargetPct: number;
   private readonly sloWindowMs: number;
   private readonly queueAgeAlertMs: number;
+  private readonly waCeSpikeWindowMs: number;
+  private readonly waCeSpikeThresholdPct: number;
+  private readonly waCeSpikeMinSamples: number;
   private readonly webhookUrl?: string | undefined;
   private readonly maxLogs: number;
   private readonly maxSpans: number;
@@ -239,6 +246,9 @@ export class TelemetryStore {
     this.sloTargetPct = options.sloTargetPct ?? 95;
     this.sloWindowMs = options.sloWindowMs ?? 15 * 60_000;
     this.queueAgeAlertMs = options.queueAgeAlertMs ?? 45_000;
+    this.waCeSpikeWindowMs = options.waCeSpikeWindowMs ?? 5 * 60_000;
+    this.waCeSpikeThresholdPct = options.waCeSpikeThresholdPct ?? 50;
+    this.waCeSpikeMinSamples = options.waCeSpikeMinSamples ?? 5;
     this.webhookUrl = options.webhookUrl;
     this.maxLogs = options.maxLogs ?? 5_000;
     this.maxSpans = options.maxSpans ?? 10_000;
@@ -414,6 +424,7 @@ export class TelemetryStore {
     traceId?: string | undefined;
     judgeMs: number;
     endToEndMs: number;
+    testVerdict?: string | undefined;
     verdicts: Array<{ verdict: "pass" | "violation" | "unsure" }>;
   }): void {
     const atMs = this.now().getTime();
@@ -423,6 +434,7 @@ export class TelemetryStore {
       endToEndMs: sample.endToEndMs,
       submissionId: sample.submissionId,
       traceId: sample.traceId,
+      testVerdict: sample.testVerdict,
     });
     if (this.judges.length > 10_000) this.judges.shift();
     for (const v of sample.verdicts) {
@@ -437,6 +449,19 @@ export class TelemetryStore {
     this.modelCalls.push({ ...sample, atMs: this.now().getTime() });
     if (this.modelCalls.length > 10_000) this.modelCalls.shift();
     this.persistMetrics();
+  }
+
+  private computeWaCeWindow(nowMs: number): { total: number; waCe: number; ratePct: number } {
+    const cutoff = nowMs - this.waCeSpikeWindowMs;
+    const windowSamples = this.judges.filter(
+      (j) => j.atMs >= cutoff && j.testVerdict !== undefined,
+    );
+    const waCe = windowSamples.filter(
+      (j) => j.testVerdict === "WA" || j.testVerdict === "CE",
+    ).length;
+    const ratePct =
+      windowSamples.length === 0 ? 0 : Number(((waCe / windowSamples.length) * 100).toFixed(2));
+    return { total: windowSamples.length, waCe, ratePct };
   }
 
   evaluateSlo(
@@ -486,7 +511,24 @@ export class TelemetryStore {
       );
     }
 
-    // `ok` is the SLO alone; the queue-age alert is reported separately in activeAlerts.
+    const waCe = this.computeWaCeWindow(nowMs);
+    const waCeBreached =
+      waCe.total >= this.waCeSpikeMinSamples && waCe.ratePct > this.waCeSpikeThresholdPct;
+    const windowMin = Math.max(1, Math.round(this.waCeSpikeWindowMs / 60_000));
+    this.updateAlertState(
+      "sandbox_wa_ce_spike",
+      waCeBreached,
+      waCe.ratePct,
+      this.waCeSpikeThresholdPct,
+      "%",
+      waCeBreached
+        ? `Sandbox WA/CE spike: ${waCe.ratePct}% (${waCe.waCe}/${waCe.total}) of judged submissions in the last ${windowMin}m returned WA or CE (> ${this.waCeSpikeThresholdPct}%).`
+        : `Sandbox WA/CE rate normal: ${waCe.ratePct}% (${waCe.waCe}/${waCe.total}) in the last ${windowMin}m.`,
+      submissionId,
+      traceId,
+    );
+
+    // `ok` is the SLO alone; the queue-age and WA/CE spike alerts are reported separately in activeAlerts.
     return { sampleCount: recent.length, compliancePct, ok: !sloBreached };
   }
 
@@ -731,6 +773,7 @@ export class TelemetryStore {
   }
 
   toPrometheusText(dashboard: DashboardSnapshot): string {
+    const waCe = this.computeWaCeWindow(this.now().getTime());
     const lines = [
       "# HELP leetkob_http_requests_total Total HTTP requests handled.",
       "# TYPE leetkob_http_requests_total counter",
@@ -759,6 +802,9 @@ export class TelemetryStore {
       "# HELP leetkob_slo_compliance_ratio Rolling 15m SLO compliance ratio (0-1).",
       "# TYPE leetkob_slo_compliance_ratio gauge",
       `leetkob_slo_compliance_ratio ${Number((dashboard.slo.compliancePct / 100).toFixed(4))}`,
+      "# HELP leetkob_sandbox_wa_ce_ratio_5m Rolling 5m share of WA/CE sandbox verdicts (0-1).",
+      "# TYPE leetkob_sandbox_wa_ce_ratio_5m gauge",
+      `leetkob_sandbox_wa_ce_ratio_5m ${Number((waCe.ratePct / 100).toFixed(4))}`,
     ];
     return `${lines.join("\n")}\n`;
   }
