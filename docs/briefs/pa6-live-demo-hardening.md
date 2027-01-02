@@ -3,6 +3,13 @@
 Date: 2026-12-27  
 Baseline commit before handoff (`W1.2`): `064a62d` (`pa5` on `main`)
 
+> **Notes added 2027-01-02, after the work. The brief below is unchanged since `b1d1328`.**
+>
+> - `064a62d` is the last commit before this brief; `b1d1328` commits the brief itself and is the last
+>   commit before the handoff. So `git diff b1d1328..e5179ad` shows exactly what the assistant changed.
+> - `src/queue/worker.ts` is not in the list of files below. The assistant did not touch it in
+>   `e5179ad`; it was changed afterwards, in `36c4550`, when our review found the timer race (AI-LOG #37).
+
 ## 1. Goal
 
 Close three live-demo friction points identified when auditing the PA#5 build against the PA#6 rubric ("Tried on the running build"), without breaking any existing contract orPA#5 behaviour:
