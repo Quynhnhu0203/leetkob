@@ -94,6 +94,7 @@ interface Token {
   line: number;
   prefix?: string | undefined; // e.g. "std::", "std::ranges::", "my::"
   isMemberAccess: boolean; // preceded by '.' or '->'
+  shadowedByLocal?: boolean | undefined;
 }
 
 /**
@@ -113,25 +114,61 @@ export function stripComments(sourceCode: string): {
 /**
  * Tokenizes a single sanitized C++ line into qualified/unqualified identifiers.
  */
-function tokenizeLine(line: string, lineNum: number): Token[] {
+function tokenizeLine(line: string, lineNum: number, shadowedNames?: ReadonlySet<string>): Token[] {
   const tokens: Token[] = [];
-  const tokenRegex = /(?:(\.|->)\s*)?(?:((?:[A-Za-z_][A-Za-z0-9_]*::)+))?([A-Za-z_][A-Za-z0-9_]*)/g;
+  const tokenRegex =
+    /(?:(\.|->)\s*)?(?:((?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)+))?([A-Za-z_][A-Za-z0-9_]*)/g;
   let m: RegExpExecArray | null;
   while ((m = tokenRegex.exec(line)) !== null) {
     const dotOrArrow = m[1];
-    const prefix = m[2];
+    const rawPrefix = m[2];
+    const prefix = rawPrefix ? rawPrefix.replace(/\s+/g, "") : undefined;
     const val = m[3];
     if (val) {
+      const isMemberAccess = Boolean(dotOrArrow);
       tokens.push({
         type: "ident",
         value: val,
         line: lineNum,
-        prefix: prefix ?? undefined,
-        isMemberAccess: Boolean(dotOrArrow),
+        prefix,
+        isMemberAccess,
+        shadowedByLocal:
+          shadowedNames !== undefined
+            ? !prefix && !isMemberAccess && shadowedNames.has(val)
+            : undefined,
       });
     }
   }
   return tokens;
+}
+
+function collectDeclsIntoScope(segment: string, scope: Set<string>, globalSet: Set<string>): void {
+  const typeDeclMatches = segment.matchAll(
+    /\b(?:struct|class|enum(?:\s+class)?)\s+([A-Za-z_][A-Za-z0-9_]*)\b/g,
+  );
+  for (const tm of typeDeclMatches) {
+    if (tm[1]) {
+      scope.add(tm[1]);
+      globalSet.add(tm[1]);
+    }
+  }
+
+  const varDeclMatches = segment.matchAll(
+    /(?:^|[;{},(])\s*(?:(?:const|static|constexpr|mutable|volatile|unsigned|signed|long|short)\s+)*([A-Za-z_][A-Za-z0-9_:]*(?:\s*<[^;{}<>]*>)?)\s*[*&]*\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?=[;=({,)])/g,
+  );
+  for (const vm of varDeclMatches) {
+    const typeHead = (vm[1] ?? "").split(/[:<\s]/)[0] ?? "";
+    const varName = vm[2] ?? "";
+    if (
+      typeHead &&
+      varName &&
+      !CPP_DECL_KEYWORDS.has(typeHead) &&
+      !CPP_DECL_KEYWORDS.has(varName)
+    ) {
+      scope.add(varName);
+      globalSet.add(varName);
+    }
+  }
 }
 
 /**
@@ -142,6 +179,7 @@ export function analyzeCppSource(sourceCode: string): {
   tokens: Token[];
   hasUsingNamespaceStd: boolean;
   importedStdSymbols: Map<string, string>;
+  namespaceAliases: Map<string, string>;
   userDefinedFunctions: Set<string>;
   userDefinedSymbols: Set<string>;
   macros: Map<string, { body: string; line: number; tokens: Token[] }>;
@@ -152,11 +190,12 @@ export function analyzeCppSource(sourceCode: string): {
   const tokens: Token[] = [];
   let hasUsingNamespaceStd = false;
   const importedStdSymbols = new Map<string, string>();
+  const namespaceAliases = new Map<string, string>();
   const userDefinedFunctions = new Set<string>();
   const userDefinedSymbols = new Set<string>();
   const macros = new Map<string, { body: string; line: number; tokens: Token[] }>();
 
-  // Step 1: Detect using namespace std, using std::X declarations, and macros
+  // Step 1: Detect using namespace std, using std::X declarations, namespace aliases, and macros
   for (let i = 0; i < lines.length; i++) {
     const lineNum = i + 1;
     const line = lines[i] ?? "";
@@ -166,11 +205,20 @@ export function analyzeCppSource(sourceCode: string): {
     }
 
     const usingDeclMatches = line.matchAll(
-      /\busing\s+(std::(?:[A-Za-z_][A-Za-z0-9_]*::)*)([A-Za-z_][A-Za-z0-9_]*)\s*;/g,
+      /\busing\s+(?:::)?\s*(std\s*::(?:\s*[A-Za-z_][A-Za-z0-9_]*\s*::)*)\s*([A-Za-z_][A-Za-z0-9_]*)\s*;/g,
     );
     for (const um of usingDeclMatches) {
       if (um[1] && um[2]) {
-        importedStdSymbols.set(um[2], `${um[1]}${um[2]}`);
+        importedStdSymbols.set(um[2], `${um[1].replace(/\s+/g, "")}${um[2]}`);
+      }
+    }
+
+    const aliasMatches = line.matchAll(
+      /\bnamespace\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:::)?\s*(std(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*;/g,
+    );
+    for (const am of aliasMatches) {
+      if (am[1] && am[2]) {
+        namespaceAliases.set(am[1], am[2].replace(/\s+/g, ""));
       }
     }
 
@@ -181,33 +229,6 @@ export function analyzeCppSource(sourceCode: string): {
         line: lineNum,
         tokens: tokenizeLine(macroMatch[2], lineNum),
       });
-    }
-
-    if (/^\s*#/.test(line)) {
-      continue;
-    }
-
-    const typeDeclMatches = line.matchAll(
-      /\b(?:struct|class|enum(?:\s+class)?)\s+([A-Za-z_][A-Za-z0-9_]*)\b/g,
-    );
-    for (const tm of typeDeclMatches) {
-      if (tm[1]) userDefinedSymbols.add(tm[1]);
-    }
-
-    const varDeclMatches = line.matchAll(
-      /(?:^|[;{},(])\s*(?:(?:const|static|constexpr|mutable|volatile|unsigned|signed|long|short)\s+)*([A-Za-z_][A-Za-z0-9_:]*(?:\s*<[^;{}<>]*>)?)\s*[*&]*\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?=[;=({,)])/g,
-    );
-    for (const vm of varDeclMatches) {
-      const typeHead = (vm[1] ?? "").split(/[:<\s]/)[0] ?? "";
-      const varName = vm[2] ?? "";
-      if (
-        typeHead &&
-        varName &&
-        !CPP_DECL_KEYWORDS.has(typeHead) &&
-        !CPP_DECL_KEYWORDS.has(varName)
-      ) {
-        userDefinedSymbols.add(varName);
-      }
     }
   }
 
@@ -234,7 +255,8 @@ export function analyzeCppSource(sourceCode: string): {
     }
   }
 
-  // Step 3: Scan non-#include, non-#define lines for syntax tokens
+  // Step 3: Scan non-#include, non-#define lines with brace-scoped local shadowing
+  const scopeStack: Array<Set<string>> = [new Set()];
   for (let i = 0; i < lines.length; i++) {
     const lineNum = i + 1;
     const line = lines[i] ?? "";
@@ -242,17 +264,42 @@ export function analyzeCppSource(sourceCode: string): {
     if (trimmed.startsWith("#include") || /^\s*#\s*define\b/.test(line)) {
       continue;
     }
-    tokens.push(...tokenizeLine(line, lineNum));
+    for (const part of line.split(/([{}])/)) {
+      if (part === "{") {
+        scopeStack.push(new Set());
+      } else if (part === "}") {
+        if (scopeStack.length > 1) scopeStack.pop();
+      } else if (part) {
+        collectDeclsIntoScope(part, scopeStack[scopeStack.length - 1]!, userDefinedSymbols);
+        const activeShadowed = new Set<string>();
+        for (const s of scopeStack) {
+          for (const sym of s) activeShadowed.add(sym);
+        }
+        tokens.push(...tokenizeLine(part, lineNum, activeShadowed));
+      }
+    }
   }
 
   return {
     tokens,
     hasUsingNamespaceStd,
     importedStdSymbols,
+    namespaceAliases,
     userDefinedFunctions,
     userDefinedSymbols,
     macros,
   };
+}
+
+function expandNamespacePrefix(prefix: string, namespaceAliases: Map<string, string>): string {
+  const segs = prefix.split("::").filter(Boolean);
+  const head = segs[0];
+  if (head && namespaceAliases.has(head)) {
+    const expanded = namespaceAliases.get(head)!;
+    const tail = segs.slice(1).join("::");
+    return tail ? `${expanded}::${tail}::` : `${expanded}::`;
+  }
+  return prefix;
 }
 
 function tokenMatchesBanned(
@@ -260,6 +307,7 @@ function tokenMatchesBanned(
   banned: string,
   hasUsingNamespaceStd: boolean,
   importedStdSymbols: Map<string, string>,
+  namespaceAliases: Map<string, string>,
   userDefinedFunctions: Set<string>,
   userDefinedSymbols: Set<string>,
 ): boolean {
@@ -273,9 +321,10 @@ function tokenMatchesBanned(
     return !tok.prefix && !tok.isMemberAccess && tok.value === banned;
   }
 
-  // Explicitly qualified call (e.g. std::sort, std::ranges::sort, my::sort)
+  // Explicitly qualified call (e.g. std::sort, std::ranges::sort, my::sort, or alias::sort)
   if (tok.prefix) {
-    const fullName = `${tok.prefix}${tok.value}`;
+    const expandedPrefix = expandNamespacePrefix(tok.prefix, namespaceAliases);
+    const fullName = `${expandedPrefix}${tok.value}`;
     return fullName === banned;
   }
 
@@ -294,8 +343,9 @@ function tokenMatchesBanned(
     return true;
   }
 
-  // Student-defined global function or local variable/type with the same name does not call the library symbol
-  if (userDefinedFunctions.has(unqualifiedBanned) || userDefinedSymbols.has(unqualifiedBanned)) {
+  // Student-defined global function or local variable/type in active scope does not call the library symbol
+  const isShadowed = tok.shadowedByLocal ?? userDefinedSymbols.has(unqualifiedBanned);
+  if (userDefinedFunctions.has(unqualifiedBanned) || isShadowed) {
     return false;
   }
 
@@ -327,6 +377,7 @@ export function checkHardRule(sourceCode: string, constraintText: string): HardR
     tokens,
     hasUsingNamespaceStd,
     importedStdSymbols,
+    namespaceAliases,
     userDefinedFunctions,
     userDefinedSymbols,
     macros,
@@ -343,6 +394,7 @@ export function checkHardRule(sourceCode: string, constraintText: string): HardR
           banned,
           hasUsingNamespaceStd,
           importedStdSymbols,
+          namespaceAliases,
           userDefinedFunctions,
           userDefinedSymbols,
         ),
@@ -367,6 +419,7 @@ export function checkHardRule(sourceCode: string, constraintText: string): HardR
           banned,
           hasUsingNamespaceStd,
           importedStdSymbols,
+          namespaceAliases,
           userDefinedFunctions,
           userDefinedSymbols,
         )
