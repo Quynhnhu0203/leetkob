@@ -118,8 +118,12 @@ the whole history with gitleaks on every PR.
     read `thoughtsTokenCount` only from 2026-11-28). If each call thought for 500 tokens, output
     would be 80 × 537 = 42,960 tokens × \$3.75 / 1M = \$0.1611 and the lab \$0.2171.
   - **What we pay:** 0 VND while the key was free tier (until 2026-12-23). With the paid key, the
-    measured cost of one 80-submission lab on the live deployment is about \$0.149
+    measured cost of one 80-submission lab on the live deployment was about \$0.149
     ([`load/RESULT.md`](load/RESULT.md)), capped at \$0.20 per lab by `LLM_COST_CAP_USD_PER_LAB`.
+    That was in December 2026. At the 2027 rates the same lab would cost about 2 × \$0.149 = \$0.298
+    (calculated, not measured again), which is over the default cap: the reviews past it become
+    `unsure` and go to the TA. For a lab of that size the TA sets a higher cap when creating it
+    (`costCapUsd`).
 - **Guardrails (§3) and human gate:**
   1. **Schema** ([`src/reviewer/schema.ts`](src/reviewer/schema.ts)): invalid JSON, code fences, prose around JSON, unknown verdicts, missing/duplicate/unasked constraints, or malformed evidence make every semantic constraint of that call `unsure`.
   2. **Evidence** ([`src/reviewer/evidence.ts`](src/reviewer/evidence.ts)): every cited line must match the stripped code the model saw (so comment-only lines are rejected) and is mapped back to the original source line; mismatches become `unsure` ([FAQ-09](https://github.com/tkob-team/LeeTKOB-FAQ/blob/main/FAQ.md#faq-09)).
