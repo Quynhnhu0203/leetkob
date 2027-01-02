@@ -171,6 +171,33 @@ jobs:
             console.log(`CI eval-gate summary: ${calls} calls, ${prompt} prompt + ${candidates} candidates + ${thoughts} thoughts = ${total} tokens, total cost $${cost.toFixed(6)}, models: ${JSON.stringify(models)}`);
           '
 
+  # Nobody, and no assistant, edits an existing test, a label or this workflow to get green:
+  # such a PR stays red until a teammate other than the author approves its latest commit.
+  test-guard:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version-file: .nvmrc }
+      - name: Existing tests, eval data and CI checks are unchanged, or a teammate approved
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Run the guard from the base branch, so a PR cannot loosen the guard that judges it.
+          guard="$RUNNER_TEMP/check-test-edits.mjs"
+          git show "$BASE_SHA:tools/check-test-edits.mjs" > "$guard" 2>/dev/null \
+            || cp tools/check-test-edits.mjs "$guard"
+          node "$guard" "$BASE_SHA" "$HEAD_SHA"
+
   secrets:
     runs-on: ubuntu-latest
     steps:
