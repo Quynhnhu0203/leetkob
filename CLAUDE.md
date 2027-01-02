@@ -1,13 +1,13 @@
 # CLAUDE.md — LeeTKOB
 
-Rules for the coding assistant (Claude Code) in this repo. Keep it short; every line must earn its place.
-Permissions (allowed / ask first / never) are in `docs/PERMISSIONS.md` and enforced by `.claude/settings.json`.
+Rules for every coding assistant (Claude Code, Antigravity) in this repo. Keep it short; every line must earn its place.
+Permissions (allowed / ask first / never) are in `docs/PERMISSIONS.md`; `.claude/settings.json` enforces them for Claude Code only.
 
 ## Stack
 
 - TypeScript (strict) on Node 22, Fastify 5, Vitest 3, ESLint 9 (typescript-eslint), Prettier 3.
-- One HTTP API under `/v1`. Storage behind the `Store` port (`src/store.ts`); in-memory until PA#3.
-- LLM (from PA#3): Google Gemini, free tier, key only in `.env` as `GEMINI_API_KEY`.
+- One HTTP API under `/v1`. Storage behind the `Store` port (`src/store.ts`): in memory, saved to `DATA_DIR/state.json`.
+- LLM: Google Gemini, paid key since 2026-12-23 (every call costs money), only in `.env` as `GEMINI_API_KEY`.
 
 ## Commands
 
@@ -50,8 +50,10 @@ Same commands locally and in CI (`.github/workflows/ci.yml`). Run all before say
   runs student code — not in env vars, files, args or mounts.
 - Never call the real model in unit or contract tests; use a fake behind the same interface.
 - Never edit a test, the eval data (`eval/`), a label or `docs/contract/` to make a check pass.
-  If a check is wrong, say so and stop.
+  If a check is wrong, say so and stop. CI (`test-guard`) blocks edits to tests and labels until a teammate approves.
 - Never let the model decide a deduction or publish marks; the TA does both.
 - Never send student names or IDs to the model; only statement, constraints, stripped code.
 - Never read, print or commit `.env`; never commit a key, even in a test fixture.
 - Never weaken CI to get green: no `continue-on-error`, `|| true`, skipped tests, or removed jobs.
+- Never write a second scanner for C++ comments or literals; use `src/cpp/strip.ts`. (AI-LOG #39: two
+  copies had the same bug, so a student's comment reached the model and a banned call was missed.)
