@@ -3,6 +3,12 @@
 Three tiers. `.claude/settings.json` enforces them for Claude Code; this file explains why.
 Changing a tier is a PR like any other.
 
+Other assistants do not read `.claude/settings.json`, so CI checks the rule that matters most for
+all of them: the `test-guard` job (`tools/check-test-edits.mjs`) fails a PR that changes or removes
+an existing line in `test/`, `eval-own/` or the CI workflows, disables a test, or touches `eval/`,
+until a teammate other than the author approves the PR's latest commit. Adding tests needs no approval.
+It does not see a weaker assertion added as a new line; the reviewer still reads the diff.
+
 ## Allowed (no prompt)
 
 | Action                                                                                                            | Why it is safe                                   |

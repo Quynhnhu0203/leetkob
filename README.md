@@ -31,6 +31,7 @@ npm run check        # lint + format check + type check + unit tests + contract 
 | Eval gate      | `npx tsx src/checker-cli.ts --data eval ...` + `node eval/eval.mjs` (both sets)     | `eval-gate`                 |
 | Sandbox tests  | `REQUIRE_DOCKER=1 npm run test:sandbox`                                             | `sandbox` (CI)              |
 | Checker image  | `docker build -f Dockerfile.checker` + `tools/proxy-probe.mjs` + `MODEL_OFF=1` eval | `checker-image` (CI)        |
+| Test edits     | `node tools/check-test-edits.mjs origin/main HEAD`                                  | `test-guard` (CI, PRs)      |
 | Secret scan    | — (CI only, gitleaks over the full history)                                         | `secrets`                   |
 
 CI (`.github/workflows/ci.yml`) runs on every pull request, on `main` and on `pa*` tags. `main` is protected: all required status checks must pass before merging.
