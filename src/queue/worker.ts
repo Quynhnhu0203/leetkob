@@ -13,6 +13,13 @@ export type ConstraintReviewerFunction = (
   telemetryHooks?: ReviewTelemetryHooks,
 ) => Promise<ReviewVerdict[]>;
 
+const MAX_RETRY_DELAY_MS = 60_000;
+
+/** Doubles after every failure of the same job, up to a minute. */
+export function retryDelayMs(failures: number, baseMs: number): number {
+  return Math.min(MAX_RETRY_DELAY_MS, baseMs * 2 ** (failures - 1));
+}
+
 export interface WorkerOptions {
   queue: SubmissionQueue;
   store: Store;
@@ -20,6 +27,8 @@ export interface WorkerOptions {
   reviewerFn?: ConstraintReviewerFunction | undefined;
   pollIntervalMs?: number | undefined;
   concurrency?: number | undefined;
+  /** Wait before the first retry of a job that failed on our side (default 1 s). */
+  retryBaseMs?: number | undefined;
   telemetry?: TelemetryStore | undefined;
 }
 
@@ -30,6 +39,7 @@ export class JudgeWorker {
   private readonly reviewerFn?: ConstraintReviewerFunction | undefined;
   private readonly pollIntervalMs: number;
   private readonly concurrency: number;
+  private readonly retryBaseMs: number;
   private readonly telemetry?: TelemetryStore | undefined;
 
   private isRunning = false;
@@ -43,6 +53,7 @@ export class JudgeWorker {
     this.reviewerFn = options.reviewerFn;
     this.pollIntervalMs = options.pollIntervalMs ?? 50;
     this.concurrency = Math.max(1, Math.min(16, Math.floor(options.concurrency ?? 1)));
+    this.retryBaseMs = options.retryBaseMs ?? 1000;
     this.telemetry = options.telemetry;
   }
 
@@ -369,6 +380,10 @@ export class JudgeWorker {
       await this.queue.markCompleted(job.id);
       return { job, judged: saved };
     } catch (err) {
+      // Our fault, not the student's: no verdict is invented. The job goes back to the queue and is
+      // tried until it succeeds; until then the lab counts it as unjudged, so Publish is refused.
+      const failures = job.failures + 1;
+      const retryInMs = retryDelayMs(failures, this.retryBaseMs);
       this.telemetry?.log({
         level: "error",
         service: "leetkob-worker",
@@ -376,9 +391,13 @@ export class JudgeWorker {
         labId: job.labId,
         traceId,
         event: "worker.error",
-        data: { message: err instanceof Error ? err.message : "Worker processing error" },
+        data: {
+          message: err instanceof Error ? err.message : "Worker processing error",
+          failures,
+          retryInMs,
+        },
       });
-      await this.queue.markCompleted(job.id);
+      await this.queue.retryLater(job.id, retryInMs);
       return { job, judged: false };
     }
   }
