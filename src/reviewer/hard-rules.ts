@@ -1,3 +1,5 @@
+import { stripCpp } from "../cpp/strip.js";
+
 export interface EvidenceLine {
   line: number;
   text: string;
@@ -102,81 +104,9 @@ export function stripComments(sourceCode: string): {
   cleanCode: string;
   sourceLines: string[];
 } {
-  const lines = sourceCode.split(/\r?\n/);
-  const resultLines: string[] = [];
-  let inBlockComment = false;
-  let rawStringDelim: string | null = null;
-
-  for (let l = 0; l < lines.length; l++) {
-    const line = lines[l] ?? "";
-    let cleanLine = "";
-    let i = 0;
-    while (i < line.length) {
-      if (rawStringDelim !== null) {
-        const closing = `)${rawStringDelim}"`;
-        if (line.startsWith(closing, i)) {
-          cleanLine += closing;
-          i += closing.length;
-          rawStringDelim = null;
-        } else {
-          cleanLine += " ";
-          i++;
-        }
-      } else if (inBlockComment) {
-        if (line[i] === "*" && line[i + 1] === "/") {
-          inBlockComment = false;
-          cleanLine += "  ";
-          i += 2;
-        } else {
-          cleanLine += " ";
-          i++;
-        }
-      } else if (line[i] === "/" && line[i + 1] === "*") {
-        inBlockComment = true;
-        cleanLine += "  ";
-        i += 2;
-      } else if (line[i] === "/" && line[i + 1] === "/") {
-        cleanLine += " ".repeat(line.length - i);
-        break;
-      } else if (line[i] === "R" && line[i + 1] === '"') {
-        // C++11 raw string literal: R"delim(...)delim"
-        const rawMatch = /^R"([^()\s\\]{0,16})\(/.exec(line.slice(i));
-        if (rawMatch && rawMatch[1] !== undefined) {
-          rawStringDelim = rawMatch[1];
-          cleanLine += rawMatch[0];
-          i += rawMatch[0].length;
-        } else {
-          cleanLine += line[i] ?? "";
-          i++;
-        }
-      } else if (line[i] === '"' || line[i] === "'") {
-        const quote = line[i] ?? "";
-        cleanLine += quote;
-        i++;
-        while (i < line.length && line[i] !== quote) {
-          if (line[i] === "\\" && i + 1 < line.length) {
-            cleanLine += "  ";
-            i += 2;
-          } else {
-            cleanLine += " ";
-            i++;
-          }
-        }
-        if (i < line.length) {
-          cleanLine += quote;
-          i++;
-        }
-      } else {
-        cleanLine += line[i] ?? "";
-        i++;
-      }
-    }
-    resultLines.push(cleanLine);
-  }
-
   return {
-    cleanCode: resultLines.join("\n"),
-    sourceLines: lines,
+    cleanCode: stripCpp(sourceCode, "blank").join("\n"),
+    sourceLines: sourceCode.split(/\r?\n/),
   };
 }
 
