@@ -8,6 +8,10 @@ export interface SubmissionJob {
   status: JobStatus;
   enqueuedAt: Date;
   processedAt?: Date | undefined;
+  /** How many times judging this job has failed on our side. */
+  failures: number;
+  /** Not handed out before this time (ms since epoch). */
+  notBeforeMs: number;
   traceId?: string | undefined;
   parentSpanId?: string | undefined;
 }
@@ -23,6 +27,8 @@ export interface SubmissionQueue {
   dequeue(): Promise<SubmissionJob | undefined>;
   getJob(id: number): Promise<SubmissionJob | undefined>;
   markCompleted(id: number): Promise<void>;
+  /** Puts a job that failed on our side back in the queue, to be handed out after the delay. */
+  retryLater(id: number, delayMs: number): Promise<void>;
   pendingCount(): Promise<number>;
   processingCount(): Promise<number>;
   oldestPendingAgeMs(): Promise<number>;
@@ -46,6 +52,8 @@ export class InMemorySubmissionQueue implements SubmissionQueue {
       code: job.code,
       status: "queued",
       enqueuedAt: new Date(),
+      failures: 0,
+      notBeforeMs: 0,
       traceId: job.traceId,
       parentSpanId: job.parentSpanId,
     };
@@ -54,7 +62,7 @@ export class InMemorySubmissionQueue implements SubmissionQueue {
   }
 
   dequeue(): Promise<SubmissionJob | undefined> {
-    const job = this.jobs.find((j) => j.status === "queued");
+    const job = this.jobs.find((j) => j.status === "queued" && j.notBeforeMs <= Date.now());
     if (!job) return Promise.resolve(undefined);
     job.status = "processing";
     return Promise.resolve({ ...job });
@@ -70,6 +78,16 @@ export class InMemorySubmissionQueue implements SubmissionQueue {
     if (job) {
       job.status = "completed";
       job.processedAt = new Date();
+    }
+    return Promise.resolve();
+  }
+
+  retryLater(id: number, delayMs: number): Promise<void> {
+    const job = this.jobs.find((j) => j.id === id);
+    if (job) {
+      job.status = "queued";
+      job.failures++;
+      job.notBeforeMs = Date.now() + delayMs;
     }
     return Promise.resolve();
   }
