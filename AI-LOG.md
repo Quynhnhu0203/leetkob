@@ -339,3 +339,7 @@ Reading `JudgeWorker.processNext` during the PA#6 audit, we saw that its `catch`
 ### #43 — A restart gave every lab its whole cost cap again (Changed)
 
 `LabBudget` (guardrail 4) kept the spend in memory, so each redeploy reset it; the tests never restarted it. Red tests (`99d7ea7`), then the spend is saved to `DATA_DIR/lab-spend.json` before each call and after it (`0d47ab1`). A call cut off by a restart keeps its reservation, because it may have been billed.
+
+### #44 — The review queue let a TA confirm a wrong verdict but not change it (Changed)
+
+Reading `src/ui/html.ts` to write the demo script, Claude Code noticed that a `violation` and a sampled `pass` had only a **Confirm** button. `PUT /v1/labs/:labId/reviews/:submissionId/:constraintId` already accepted the other verdict, so only an `unsure` could be decided on the screen, and a wrongful deduction could not be stopped there before Publish. The API tests passed because they never looked at the buttons. Red tests first (`541943b`, 6 of 6 failing), then **Change to Pass** and **Mark Violation** (with a cited line, FAQ-09) for those rows (`676d82c`). Checked by clicking through the page in a real browser against a local server: the students' marks followed the changed verdicts.
