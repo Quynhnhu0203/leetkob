@@ -110,6 +110,7 @@ export function renderOpsHtml(version: VersionInfo): string {
       <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
         <input type="password" id="obsToken" placeholder="Observer token (ACCESS.md)" style="width:230px;" />
         <button id="connectBtn" class="btn btn-primary">Connect</button>
+        <button id="disconnectBtn" class="btn">Sign Out</button>
         <button id="autoBtn" class="btn">Auto: OFF</button>
         <button id="themeBtn" class="btn">Theme</button>
       </div>
@@ -286,6 +287,23 @@ export function renderOpsHtml(version: VersionInfo): string {
       token = document.getElementById('obsToken').value.trim();
       sessionStorage.setItem('leetkob_obs_token', token);
       loadDashboard();
+    });
+    document.getElementById('disconnectBtn').addEventListener('click', () => {
+      if (autoTimer) {
+        clearInterval(autoTimer);
+        autoTimer = null;
+        document.getElementById('autoBtn').textContent = 'Auto: OFF';
+      }
+      token = '';
+      sessionStorage.removeItem('leetkob_obs_token');
+      document.getElementById('obsToken').value = '';
+      document.getElementById('dashboardCards').innerHTML = '';
+      document.getElementById('spendByLab').innerHTML = '';
+      document.getElementById('recentSubs').innerHTML = '';
+      document.getElementById('traceView').innerHTML = '';
+      document.getElementById('logsView').innerHTML = '';
+      document.getElementById('alertsView').innerHTML = '<p class="muted"><em>Connect with read-only token to load alerts.</em></p>';
+      document.getElementById('authStatus').innerHTML = '<span class="badge">Signed out</span>';
     });
     document.getElementById('refreshBtn').addEventListener('click', loadDashboard);
     document.getElementById('lookupBtn').addEventListener('click', lookup);
