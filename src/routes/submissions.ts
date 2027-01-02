@@ -59,7 +59,10 @@ export function registerSubmissionRoutes(
     let body: { code?: string };
     try {
       const parsed: unknown = JSON.parse(typeof req.body === "string" ? req.body : "{}");
-      body = parsed as { code?: string };
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        return sendProblem(reply, "validation", "Body must be a JSON object.");
+      }
+      body = parsed;
     } catch {
       return sendProblem(reply, "invalid-json", "Malformed JSON body.");
     }

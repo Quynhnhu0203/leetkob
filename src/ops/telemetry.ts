@@ -625,7 +625,9 @@ export class TelemetryStore {
     level?: LogLevel | undefined;
     limit?: number | undefined;
   }): StructuredLogEntry[] {
-    const limit = Math.min(500, Math.max(1, filter.limit ?? 200));
+    const rawLimit =
+      filter.limit !== undefined && Number.isFinite(filter.limit) ? Math.floor(filter.limit) : 200;
+    const limit = Math.min(500, Math.max(1, rawLimit));
     return this.logs
       .filter((entry) => {
         if (filter.submissionId !== undefined && entry.submissionId !== filter.submissionId) {

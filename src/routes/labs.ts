@@ -6,6 +6,10 @@ import type { Store, User, Lab, Constraint } from "../store.js";
 type LabParams = { Params: { labId: string } };
 type ReviewParams = { Params: { labId: string; submissionId: string; constraintId: string } };
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
 function parseId(raw: string): number | undefined {
   if (!/^[1-9][0-9]{0,9}$/.test(raw)) return undefined;
   const id = Number(raw);
@@ -88,13 +92,10 @@ export function registerLabRoutes(
     };
     try {
       const parsed: unknown = JSON.parse(typeof req.body === "string" ? req.body : "{}");
-      body = parsed as {
-        classId?: number;
-        name?: string;
-        statement?: string;
-        closesAt?: string;
-        costCapUsd?: unknown;
-      };
+      if (!isPlainObject(parsed)) {
+        return sendProblem(reply, "validation", "Body must be a JSON object.");
+      }
+      body = parsed;
     } catch {
       return sendProblem(reply, "invalid-json", "Malformed JSON body.");
     }
@@ -192,7 +193,10 @@ export function registerLabRoutes(
     let body: { id?: string; text?: string; deduction?: number };
     try {
       const parsed: unknown = JSON.parse(typeof req.body === "string" ? req.body : "{}");
-      body = parsed as { id?: string; text?: string; deduction?: number };
+      if (!isPlainObject(parsed)) {
+        return sendProblem(reply, "validation", "Body must be a JSON object.");
+      }
+      body = parsed;
     } catch {
       return sendProblem(reply, "invalid-json", "Malformed JSON body.");
     }
@@ -304,10 +308,10 @@ export function registerLabRoutes(
       };
       try {
         const parsed: unknown = JSON.parse(typeof req.body === "string" ? req.body : "{}");
-        body = parsed as {
-          verdict?: string;
-          evidence?: Array<{ line?: unknown; text?: unknown }>;
-        };
+        if (!isPlainObject(parsed)) {
+          return sendProblem(reply, "validation", "Body must be a JSON object.");
+        }
+        body = parsed;
       } catch {
         return sendProblem(reply, "invalid-json", "Malformed JSON body.");
       }

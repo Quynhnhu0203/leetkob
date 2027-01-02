@@ -503,6 +503,7 @@ export function renderAppHtml(version: AppVersionInfo = { commit: "dev" }): stri
           <div style="display:flex; gap:0.35rem;">
             <input type="password" id="customTokenInput" placeholder="Paste bearer token..." style="width:155px;" />
             <button type="button" class="btn btn-outline btn-sm" onclick="applyCustomToken()">Sign In</button>
+            <button type="button" id="signOutBtn" class="btn btn-outline btn-sm" onclick="signOut()">Sign Out</button>
           </div>
         </div>
         <div class="control-group">
@@ -960,6 +961,18 @@ ${CLIENT_HELPERS}
       sessionStorage.setItem('leetkob_custom_token', tok);
       document.getElementById('userSelect').value = '__custom__';
       switchUser(tok);
+    }
+
+    function signOut() {
+      sessionStorage.removeItem('leetkob_custom_token');
+      activeToken = '';
+      currentLabId = null;
+      cachedLabs = [];
+      document.getElementById('customTokenInput').value = '';
+      document.getElementById('userSelect').value = '__custom__';
+      document.getElementById('labSelect').innerHTML = '';
+      switchUser('__custom__');
+      showToast('Signed out.', 'ok');
     }
 
     async function switchUser(overrideToken) {
