@@ -16,7 +16,8 @@ import { readFileSync } from "node:fs";
 const NO_REMOVAL = ["test/", "eval-own/", ".github/workflows/"];
 const NO_REMOVAL_FILES = ["vitest.config.ts", "tools/check-test-edits.mjs"];
 const FROZEN = "eval/";
-const DISABLED_TEST = /\b(?:it|test|describe)(?:\.\w+)*\.(?:skip|only|todo|skipIf|runIf)\b/;
+// At the start of the line, so a test that only mentions `it.skip` in a string is not flagged.
+const DISABLED_TEST = /^\+\s*(?:it|test|describe)(?:\.\w+)*\.(?:skip|only|todo|skipIf|runIf)\b/;
 
 function findEdits(diff) {
   const edits = [];
