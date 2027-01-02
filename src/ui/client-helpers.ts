@@ -14,6 +14,21 @@ function testVerdictBadge(verdict) {
   return { cls: verdict === "AC" ? "badge-ac" : "badge-wa", label: String(verdict) };
 }
 
+// Buttons of one row of the review queue. The TA may always decide against the checker: a wrong
+// violation can become a pass, and a sampled pass a violation (which needs a cited line, FAQ-09).
+function reviewActionsHtml(item) {
+  if (item.reviewed) return '<span class="badge badge-pass">&#10003; Confirmed</span>';
+  const ids = ' data-sub="' + escapeHtml(item.submissionId) + '" data-cid="' + escapeHtml(item.constraintId) + '"';
+  const send = (label, verdict) =>
+    '<button class="btn btn-outline btn-sm review-btn"' + ids + ' data-verdict="' + verdict + '">' + label + '</button>';
+  const markViolation = '<button class="btn btn-danger btn-sm review-viol-btn"' + ids + '>Mark Violation</button>';
+  const actions =
+    item.verdict === "violation"
+      ? send("Confirm", "violation") + send("Change to Pass", "pass")
+      : send(item.verdict === "pass" ? "Confirm" : "Confirm Pass", "pass") + markViolation;
+  return '<div style="display:flex; gap:0.35rem; flex-wrap:wrap;">' + actions + '</div>';
+}
+
 // The lab to show from the user's own lab list: the preferred one if listed, else the newest,
 // else none. Never a lab id the server did not list for this user.
 function pickLabId(labs, preferredId) {

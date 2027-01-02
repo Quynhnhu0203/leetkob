@@ -1462,12 +1462,7 @@ ${CLIENT_HELPERS}
             (item.unsureDetail ? ': ' + escapeHtml(item.unsureDetail) : '') + '</div>'
           : '';
 
-        const actionHtml = item.reviewed
-          ? '<span class="badge badge-pass">&#10003; Confirmed</span>'
-          : (item.verdict === 'unsure'
-              ? '<div style="display:flex; gap:0.35rem; flex-wrap:wrap;"><button class="btn btn-outline btn-sm review-btn" data-sub="' + escapeHtml(item.submissionId) + '" data-cid="' + escapeHtml(item.constraintId) + '" data-verdict="pass">Confirm Pass</button>' +
-                '<button class="btn btn-danger btn-sm review-viol-btn" data-sub="' + escapeHtml(item.submissionId) + '" data-cid="' + escapeHtml(item.constraintId) + '">Mark Violation</button></div>'
-              : '<button class="btn btn-outline btn-sm review-btn" data-sub="' + escapeHtml(item.submissionId) + '" data-cid="' + escapeHtml(item.constraintId) + '" data-verdict="' + escapeHtml(item.verdict) + '">Confirm</button>');
+        const actionHtml = reviewActionsHtml(item);
 
         html += '<tr>' +
           '<td><strong>#' + escapeHtml(item.submissionId) + '</strong></td>' +
