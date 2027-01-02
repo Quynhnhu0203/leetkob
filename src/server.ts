@@ -52,7 +52,7 @@ const modelClient =
     : null;
 
 // Cost cap per lab (LLM_COST_CAP_USD_PER_LAB, default $0.20).
-const budget = budgetFromEnv();
+const budget = budgetFromEnv(dataDir ? path.join(dataDir, "lab-spend.json") : undefined);
 
 // Concurrent background worker pool judging submissions from the queue
 const worker = new JudgeWorker({
